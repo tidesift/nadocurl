@@ -12,3 +12,4 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 ### Added
 
 - Initialize the three-crate `nadocurl` workspace (`nadocurl-types`, `nadocurl-proto`, `nadocurl`) and CI workflows.
+- Implement Layer 0 `nadocurl-types` (`no_std` core + independent `alloc` and `std` tiers, `#![forbid(unsafe_code)]`, native `packvec` `ThinVec<T>` & `Utf8Bytes`, `vitrina::View`, lossless `Decimal` + `I128X18`/`U128X18` fixed-point types, `serde`, and `strict-serde`) covering 32-byte subaccounts, 128-bit bit-packed `OrderAppendix` with Builder Fee attribution, 64-bit `OrderNonce`, Gateway v1/v2, Archive, Trigger, Rewards, and WebSocket v1/v2 & Subscriptions models with offline unit tests.

@@ -1,0 +1,625 @@
+//! Nado Gateway v1 signed execute actions and EIP-712 transaction payloads (`POST /v1/execute`
+//! and Gateway WebSocket `/v1/ws` / `/ws/v2`).
+//!
+//! Inner EIP-712 transaction structs use Solidity ABI camelCase wire keys (`priceX18`,
+//! `productIds`, `productId`, `quoteAmount`, `nlpAmount`, `isEncodedSpread`), while outer execute
+//! action wrappers use snake_case keys (`place_order`, `cancel_tx`, `spot_leverage`).
+
+use std::boxed::Box;
+
+use packvec::ThinVec;
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+use vitrina::View;
+
+use crate::{
+  fixed::{I128X18, U128X18},
+  gateway::query::OpenOrder,
+  ids::{
+    EvmAddress, OrderAppendix, OrderDigest, OrderNonce, ProductId, SignatureHex, Subaccount,
+    TimestampSec,
+  },
+};
+
+/// EIP-712 signed `Order` payload (`verifyingContract = product_id.verifying_contract()`).
+///
+/// `amount` is signed `x18`: positive (`> 0`) for buy/bid orders and negative (`< 0`) for
+/// sell/ask orders.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct Order {
+  /// 32-byte subaccount placing the order.
+  sender: Subaccount,
+  /// Limit or worst-acceptable execution price in `x18` (`priceX18`).
+  #[cfg_attr(feature = "serde", serde(rename = "priceX18"))]
+  price_x18: I128X18,
+  /// Signed base quantity in `x18` (`> 0` buy, `< 0` sell).
+  amount: I128X18,
+  /// Order expiration timestamp in Unix seconds.
+  expiration: TimestampSec,
+  /// 64-bit packed order nonce (`(recv_time_ms << 20) | random_20bit`).
+  nonce: OrderNonce,
+  /// 128-bit bit-packed order appendix (version, margin mode, TIF, reduce-only, trigger, builder).
+  appendix: OrderAppendix,
+}
+
+/// Execute payload for `place_order` (weight 1 with spot leverage, 20 without).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct PlaceOrderExecute {
+  /// Target product ID.
+  product_id: ProductId,
+  /// Signed EIP-712 [`Order`] struct.
+  order: Order,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+  /// Optional client-assigned numeric request ID.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  id: Option<u64>,
+  /// Whether spot margin borrowing is permitted (`Some(false)` incurs weight 20).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  spot_leverage: Option<bool>,
+  /// Whether isolated margin may borrow quote collateral when opening.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  borrow_margin: Option<bool>,
+}
+
+/// Batch order placement payload for `place_orders`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct PlaceOrdersExecute {
+  /// Orders to submit in sequence.
+  #[view(get(const = false))]
+  orders: ThinVec<PlaceOrderExecute>,
+  /// Optional flag halting batch execution on the first error.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  stop_on_failure: Option<bool>,
+}
+
+/// Response data returned on successful `place_order` / `cancel_and_place`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct PlaceOrderResponse {
+  /// EIP-712 order digest assigned to the accepted order.
+  digest: OrderDigest,
+}
+
+/// EIP-712 signed `Cancellation` payload (`verifyingContract = endpoint_addr`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct Cancellation {
+  /// Subaccount owning the orders to cancel.
+  sender: Subaccount,
+  /// Product IDs corresponding positionally to `digests`.
+  #[view(get(const = false))]
+  product_ids: ThinVec<ProductId>,
+  /// Order digests to cancel.
+  #[view(get(const = false))]
+  digests: ThinVec<OrderDigest>,
+  /// Nonce preventing replay.
+  nonce: OrderNonce,
+}
+
+/// Execute payload for `cancel_orders`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct CancelOrdersExecute {
+  /// Signed cancellation payload.
+  tx: Cancellation,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+}
+
+/// Response data returned on `cancel_orders` and `cancel_product_orders`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct CancelOrdersResponse {
+  /// Resting orders cancelled by the sequencer.
+  #[view(get(const = false))]
+  cancelled_orders: ThinVec<OpenOrder>,
+}
+
+/// EIP-712 signed `CancellationProducts` payload for bulk product cancellation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct CancellationProducts {
+  /// Subaccount owning the orders.
+  sender: Subaccount,
+  /// Product IDs to cancel (empty cancels all products, weight 50).
+  #[view(get(const = false))]
+  product_ids: ThinVec<ProductId>,
+  /// Nonce preventing replay.
+  nonce: OrderNonce,
+}
+
+/// Execute payload for `cancel_product_orders`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct CancelProductOrdersExecute {
+  /// Signed bulk product cancellation payload.
+  tx: CancellationProducts,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+  /// Optional precomputed transaction digest.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  digest: Option<OrderDigest>,
+}
+
+/// Atomic cancel-and-replace execute payload (`cancel_and_place`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct CancelAndPlaceExecute {
+  /// Signed cancellation payload executed first.
+  cancel_tx: Cancellation,
+  /// EIP-712 signature authorizing `cancel_tx`.
+  cancel_signature: SignatureHex,
+  /// Replacement order placed atomically in the same sequencer step.
+  place_order: PlaceOrderExecute,
+}
+
+/// EIP-712 signed `WithdrawCollateral` (v1) payload.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WithdrawCollateral {
+  /// Subaccount withdrawing collateral.
+  sender: Subaccount,
+  /// Spot product ID to withdraw (`0` for `USDT0`).
+  product_id: ProductId,
+  /// Unsigned `x18` withdrawal quantity.
+  amount: U128X18,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+}
+
+/// Execute payload for `withdraw_collateral`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WithdrawCollateralExecute {
+  /// Signed withdrawal transaction.
+  tx: WithdrawCollateral,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+  /// Whether borrowing collateral to fund the withdrawal is permitted.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  spot_leverage: Option<bool>,
+  /// Optional sequencer risk pre-check toggle.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  sequencer_risk_check: Option<bool>,
+}
+
+/// EIP-712 signed `WithdrawCollateralV2` payload supporting dynamic sequencer fee caps.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WithdrawCollateralV2 {
+  /// Subaccount withdrawing collateral.
+  sender: Subaccount,
+  /// Spot product ID to withdraw.
+  product_id: ProductId,
+  /// Unsigned `x18` withdrawal quantity.
+  amount: U128X18,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+  /// Optional maximum dynamic sequencer fee (`x18`).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  max_fee: Option<U128X18>,
+}
+
+/// Execute payload for `withdraw_collateral_v2`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct WithdrawCollateralV2Execute {
+  /// Signed v2 withdrawal transaction.
+  tx: WithdrawCollateralV2,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+  /// Whether borrowing collateral is permitted.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  spot_leverage: Option<bool>,
+}
+
+/// EIP-712 signed `TransferQuote` (v1) payload.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct TransferQuote {
+  /// Sending subaccount.
+  sender: Subaccount,
+  /// Receiving subaccount.
+  recipient: Subaccount,
+  /// Unsigned `x18` quote amount to transfer.
+  amount: U128X18,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+}
+
+/// Execute payload for `transfer_quote`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct TransferQuoteExecute {
+  /// Signed quote transfer transaction.
+  tx: TransferQuote,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+}
+
+/// EIP-712 signed `TransferQuoteV2` payload supporting dynamic sequencer fee caps.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct TransferQuoteV2 {
+  /// Sending subaccount.
+  sender: Subaccount,
+  /// Receiving subaccount.
+  recipient: Subaccount,
+  /// Unsigned `x18` quote amount to transfer.
+  amount: U128X18,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+  /// Optional maximum dynamic sequencer fee (`x18`).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  max_fee: Option<U128X18>,
+}
+
+/// Execute payload for `transfer_quote_v2`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct TransferQuoteV2Execute {
+  /// Signed v2 quote transfer transaction.
+  tx: TransferQuoteV2,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+}
+
+/// EIP-712 signed `LiquidateSubaccount` payload.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct LiquidateSubaccount {
+  /// Liquidator subaccount.
+  sender: Subaccount,
+  /// Unhealthy subaccount being liquidated.
+  liquidatee: Subaccount,
+  /// Product ID (or encoded spread product pair) to liquidate.
+  product_id: ProductId,
+  /// `true` when `product_id` encodes a correlated spot/perp spread liquidation.
+  is_encoded_spread: bool,
+  /// Signed liquidation quantity in `x18`.
+  amount: I128X18,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+}
+
+/// Execute payload for `liquidate_subaccount`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct LiquidateSubaccountExecute {
+  /// Signed liquidation transaction.
+  tx: LiquidateSubaccount,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+}
+
+/// EIP-712 signed `MintNlp` payload for depositing quote collateral into the NLP vault.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct MintNlp {
+  /// Subaccount minting NLP shares.
+  sender: Subaccount,
+  /// Unsigned `x18` quote (`USDT0`) amount to deposit.
+  quote_amount: U128X18,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+}
+
+/// Execute payload for `mint_nlp`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct MintNlpExecute {
+  /// Signed NLP mint transaction.
+  tx: MintNlp,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+  /// Whether spot margin borrowing may fund the NLP mint.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  spot_leverage: Option<bool>,
+}
+
+/// EIP-712 signed `BurnNlp` payload for redeeming NLP vault shares back to quote collateral.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct BurnNlp {
+  /// Subaccount burning NLP shares.
+  sender: Subaccount,
+  /// Unsigned `x18` NLP share amount to redeem.
+  nlp_amount: U128X18,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+}
+
+/// Execute payload for `burn_nlp`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct BurnNlpExecute {
+  /// Signed NLP burn transaction.
+  tx: BurnNlp,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+}
+
+/// EIP-712 signed `LinkSigner` payload authorizing or revoking a full-execute delegated signer.
+///
+/// Passing the zero subaccount revokes the currently linked signer.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct LinkSigner {
+  /// Subaccount granting delegation.
+  sender: Subaccount,
+  /// 32-byte encoded delegated signer (`20B signer address || 12 zero bytes`).
+  signer: Subaccount,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+}
+
+/// Execute payload for `link_signer`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct LinkSignerExecute {
+  /// Signed link-signer transaction.
+  tx: LinkSigner,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+}
+
+/// EIP-712 signed `AddOrderSigner` payload authorizing a trade-only order signer.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct AddOrderSigner {
+  /// Subaccount authorizing the order signer.
+  sender: Subaccount,
+  /// Trade-only signer EVM address.
+  signer: EvmAddress,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+}
+
+/// Execute payload for `add_order_signer`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct AddOrderSignerExecute {
+  /// Signed add-order-signer transaction.
+  tx: AddOrderSigner,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+}
+
+/// EIP-712 signed `DeleteOrderSigner` payload revoking a trade-only order signer.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct DeleteOrderSigner {
+  /// Subaccount revoking the order signer.
+  sender: Subaccount,
+  /// Trade-only signer EVM address to revoke.
+  signer: EvmAddress,
+  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
+  nonce: u64,
+}
+
+/// Execute payload for `delete_order_signer`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct DeleteOrderSignerExecute {
+  /// Signed delete-order-signer transaction.
+  tx: DeleteOrderSigner,
+  /// EIP-712 signature hex string.
+  signature: SignatureHex,
+}
+
+/// Order signer management execute action (`add_order_signer` or `delete_order_signer`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[non_exhaustive]
+pub enum OrderSignerExecute {
+  /// Add a trade-only delegated order signer (`"add_order_signer"`).
+  AddOrderSigner(AddOrderSignerExecute),
+  /// Revoke a trade-only delegated order signer (`"delete_order_signer"`).
+  DeleteOrderSigner(DeleteOrderSignerExecute),
+}
+
+/// Externally tagged Nado Gateway execute request envelope (`POST /v1/execute` & WS `/v1/ws`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[non_exhaustive]
+pub enum GatewayExecute {
+  /// Submit a single order (`{"place_order": ...}`).
+  PlaceOrder(Box<PlaceOrderExecute>),
+  /// Submit a batch of orders (`{"place_orders": ...}`).
+  PlaceOrders(PlaceOrdersExecute),
+  /// Cancel orders by digest (`{"cancel_orders": ...}`).
+  CancelOrders(CancelOrdersExecute),
+  /// Cancel all orders on specified products (`{"cancel_product_orders": ...}`).
+  CancelProductOrders(CancelProductOrdersExecute),
+  /// Atomically cancel orders and place a replacement (`{"cancel_and_place": ...}`).
+  CancelAndPlace(Box<CancelAndPlaceExecute>),
+  /// Withdraw collateral v1 (`{"withdraw_collateral": ...}`).
+  WithdrawCollateral(WithdrawCollateralExecute),
+  /// Withdraw collateral v2 with dynamic fee (`{"withdraw_collateral_v2": ...}`).
+  WithdrawCollateralV2(WithdrawCollateralV2Execute),
+  /// Transfer quote v1 (`{"transfer_quote": ...}`).
+  TransferQuote(TransferQuoteExecute),
+  /// Transfer quote v2 (`{"transfer_quote_v2": ...}`).
+  TransferQuoteV2(TransferQuoteV2Execute),
+  /// Liquidate an unhealthy subaccount (`{"liquidate_subaccount": ...}`).
+  LiquidateSubaccount(Box<LiquidateSubaccountExecute>),
+  /// Mint NLP vault shares (`{"mint_nlp": ...}`).
+  MintNlp(MintNlpExecute),
+  /// Burn NLP vault shares (`{"burn_nlp": ...}`).
+  BurnNlp(BurnNlpExecute),
+  /// Link or revoke a delegated signer (`{"link_signer": ...}`).
+  LinkSigner(LinkSignerExecute),
+  /// Register a trade-only order signer (`{"add_order_signer": ...}`).
+  AddOrderSigner(AddOrderSignerExecute),
+  /// Revoke a trade-only order signer (`{"delete_order_signer": ...}`).
+  DeleteOrderSigner(DeleteOrderSignerExecute),
+}
