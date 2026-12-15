@@ -1,0 +1,29 @@
+[package]
+name = "nadocurl"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/nadocurl"
+description = "Sans-I/O Rust client family for Nado Exchange"
+keywords = ["nado", "ink", "dex", "trading", "http"]
+categories = ["api-bindings", "network-programming", "no-std"]
+
+[features]
+default = ["std"]
+alloc = ["nadocurl-types/alloc", "nadocurl-proto/alloc"]
+std = ["nadocurl-types/std", "nadocurl-proto/std"]
+serde = ["nadocurl-types/serde", "nadocurl-proto/serde"]
+strict-serde = ["serde", "nadocurl-types/strict-serde", "nadocurl-proto/strict-serde"]
+
+[dependencies]
+nadocurl-proto.workspace = true
+nadocurl-types.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
