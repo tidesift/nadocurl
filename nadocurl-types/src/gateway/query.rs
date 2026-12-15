@@ -1,6 +1,9 @@
 //! Nado Gateway v1 query requests and response wire models (`GET`/`POST /v1/query` and
 //! `/v1/edge/*`).
 
+// `packvec::Utf8Bytes` has immutable `Eq`/`Ord`/`Hash`; its internal `UnsafeCell` is layout-only.
+#![allow(clippy::mutable_key_type)]
+
 use std::{boxed::Box, collections::BTreeMap};
 
 use packvec::{ThinVec, Utf8Bytes};
