@@ -1,4 +1,4 @@
-//! Nado Gateway & Archive v2 human-readable [`Decimal`](crate::Decimal) REST models
+//! Nado Gateway & Archive v2 human-readable `Decimal` REST models
 //! (`/v2/assets`, `/v2/orderbook`, `/v2/tickers`, `/v2/trades`, `/v2/contracts`).
 
 use packvec::{ThinVec, Utf8Bytes};
