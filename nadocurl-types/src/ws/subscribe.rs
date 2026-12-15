@@ -132,7 +132,10 @@ impl WsStreamSpec {
   /// Returns `true` if subscribing to this stream requires prior EIP-712 `authenticate`.
   #[inline]
   pub const fn requires_auth(&self) -> bool {
-    self.stream_type().requires_auth()
+    matches!(
+      self,
+      Self::Fill(_) | Self::OrderUpdate(_) | Self::PositionChange(_)
+    )
   }
 }
 
