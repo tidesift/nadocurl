@@ -2,7 +2,7 @@
 //! acknowledgements, and real-time public/private push events.
 //!
 //! All tagged WebSocket frames use custom `MapAccess` visitors backed by
-//! [`BufferedValue`](crate::utils::serde::BufferedValue) so out-of-order JSON keys (payload
+//! `BufferedValue` so out-of-order JSON keys (payload
 //! fields arriving before `"type"` or `"method"`) deserialize identically to tag-first payloads
 //! while enforcing `strict-serde` unknown/duplicate field rules.
 

@@ -43,7 +43,7 @@ pub enum WsGatewayRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct WsV2GatewayRequest {
-  /// Client-chosen request correlation identifier echoed in [`WsV2GatewayResponse::id`].
+  /// Client-chosen request correlation identifier echoed in [`GatewayResponse::id`].
   id: u64,
   /// Underlying query or execute operation.
   request: WsGatewayRequest,

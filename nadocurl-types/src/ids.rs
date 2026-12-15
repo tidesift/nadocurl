@@ -1657,10 +1657,10 @@ impl SignatureHex {
   /// Validates and constructs a [`SignatureHex`] (`0x` followed by a non-empty even number of
   /// ASCII hexadecimal digits).
   #[inline]
-  pub fn try_new(value: impl Into<Utf8Bytes>) -> Result<Self, InvalidSignatureHexError> {
+  pub fn try_new(value: impl Into<Self>) -> Result<Self, InvalidSignatureHexError> {
     let s = value.into();
     if Self::is_valid_str(s.as_str()) {
-      Ok(Self(s))
+      Ok(s)
     } else {
       Err(InvalidSignatureHexError::new())
     }

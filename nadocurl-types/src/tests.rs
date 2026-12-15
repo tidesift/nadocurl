@@ -436,6 +436,18 @@ mod alloc_tests {
     let sig = SignatureHex::try_new(sig_65).unwrap();
     assert!(sig.is_valid());
     assert!(sig.is_standard_ecdsa());
+    let owned_sig = std::string::String::from("0xabcd");
+    assert!(
+      SignatureHex::try_new(owned_sig.as_str())
+        .unwrap()
+        .is_valid()
+    );
+    assert!(SignatureHex::try_new(owned_sig).unwrap().is_valid());
+    assert!(
+      SignatureHex::try_new(Utf8Bytes::from_static("0xabcd"))
+        .unwrap()
+        .is_valid()
+    );
     assert!(SignatureHex::try_from_str("0xabcd").unwrap().is_valid());
     assert!(
       !SignatureHex::try_from_str("0xabcd")
@@ -459,10 +471,13 @@ mod alloc_tests {
     assert!(WsStreamType::Fill.requires_auth());
     assert!(!WsStreamType::BestBidOffer.requires_auth());
 
-    let vec = ThinVec::from_slice(&[1_u32, 2, 3]);
-    let vec2 = vec.clone();
-    assert!(ThinVec::ptr_eq(&vec, &vec2));
-    assert_eq!(vec.as_slice(), &[1, 2, 3]);
+    #[cfg(target_has_atomic = "ptr")]
+    {
+      let vec = ThinVec::from_slice(&[1_u32, 2, 3]);
+      let vec2 = vec.clone();
+      assert!(ThinVec::ptr_eq(&vec, &vec2));
+      assert_eq!(vec.as_slice(), &[1, 2, 3]);
+    }
   }
 }
 

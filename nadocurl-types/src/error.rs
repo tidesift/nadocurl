@@ -548,7 +548,7 @@ pub enum InvalidOrderAppendixError {
   TwapRequiresIoc(OrderType),
 }
 
-/// Error returned when validating a [`SignatureHex`](crate::ids::SignatureHex) fails.
+/// Error returned when validating a `SignatureHex` fails.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, Error, View)]
 #[error("invalid hex signature: expected 0x prefix followed by non-empty even hex digits")]
 #[view(view = copy)]
