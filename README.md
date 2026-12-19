@@ -24,7 +24,7 @@ workspace architecture covering cross-margin spot & perpetuals, money markets, i
 
 | Crate | Role |
 |-------|------|
-| [`nadocurl`] | Umbrella facade re-exporting `nadocurl-types` and `nadocurl-proto`, plus future HTTP/WebSocket drivers and CLI |
+| [`nadocurl`] | Umbrella facade re-exporting `nadocurl-types`, `nadocurl-proto`, and optional `tidecurl-transport` sync/async HTTP (`ureq` / `reqwest`) and WebSocket (`tungstenite` / `tokio-tungstenite`) clients |
 | [`nadocurl-proto`] | Transport-blind Sans-I/O protocol core (endpoint resolution across Gateway/Archive/Trigger/Rewards services, typed REST/WS codecs, 128-bit order appendix codecs, and Ink L2 EIP-712 signing) |
 | [`nadocurl-types`] | Pure `no_std` wire data models and `serde` / `strict-serde` codecs for Nado's REST and WebSocket APIs |
 
