@@ -58,7 +58,7 @@ where
     assert_eq!(T::from_str(wire).ok(), Some(variant));
     assert_eq!(T::try_from(wire).ok(), Some(variant));
     assert_eq!(
-      T::try_from(Utf8Bytes::copy_from_str(wire)).ok(),
+      T::try_from(Utf8Bytes::from_static(wire)).ok(),
       Some(variant)
     );
     assert!(!format!("{variant:?}").is_empty());
