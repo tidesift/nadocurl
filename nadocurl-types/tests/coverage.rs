@@ -45,7 +45,8 @@ where
 {
   for &(variant, wire) in variants {
     assert_eq!(variant.to_string(), wire);
-    assert_eq!(variant.as_ref(), wire);
+    let as_str: &str = variant.as_ref();
+    assert_eq!(as_str.as_bytes(), wire.as_bytes());
     assert!(variant == wire);
     assert!(variant == *wire);
     assert!(wire == variant);
@@ -1044,7 +1045,8 @@ mod alloc_tests {
   {
     for (variant, wire) in known {
       assert_eq!(variant.to_string(), *wire);
-      assert_eq!(variant.as_ref(), *wire);
+      let as_str: &str = variant.as_ref();
+      assert_eq!(as_str.as_bytes(), wire.as_bytes());
       assert!(*variant == *wire);
       assert!(*variant == **wire);
       assert!(*wire == *variant);
@@ -1062,7 +1064,8 @@ mod alloc_tests {
     assert_eq!(from_str_ref, from_utf8);
     assert_eq!(from_str_ref, from_string);
     assert_eq!(from_str_ref.to_string(), custom);
-    assert_eq!(from_str_ref.as_ref(), custom);
+    let from_str_as_str: &str = from_str_ref.as_ref();
+    assert_eq!(from_str_as_str.as_bytes(), custom.as_bytes());
     assert!(from_str_ref == custom);
     assert!(custom == from_str_ref);
   }
