@@ -3274,8 +3274,10 @@ mod serde_tests {
         .unwrap_err()
         .is_encode()
     );
+    assert_eq!(gw2.in_flight_count(), 0);
     let id = gw2.send_execute(cancel_exec, &codec).unwrap().unwrap();
-    assert_eq!(id, 1);
+    // IDs 1 and 2 were allocated by the two failed `send_query` attempts above.
+    assert_eq!(id, 3);
     assert!(gw2.poll_outbound().unwrap().is_send_text());
     let _ = gw2
       .decode_response::<Empty, _>(10, r#"{"status":"success"}"#, &codec)
@@ -3283,5 +3285,7 @@ mod serde_tests {
     assert_eq!(gw2.in_flight_count(), 1);
     gw2.on_disconnected();
     assert_eq!(gw2.in_flight_count(), 0);
+    gw2.on_tick(20);
+    assert!(gw2.poll_outbound().is_none());
   }
 }

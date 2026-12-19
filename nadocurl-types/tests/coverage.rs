@@ -26,6 +26,10 @@ fn hash_of<T: Hash>(value: &T) -> u64 {
   hasher.finish()
 }
 
+fn default_of<T: Default>() -> T {
+  T::default()
+}
+
 fn check_closed_str_enum<T>(variants: &[(T, &'static str)])
 where
   T: Copy
@@ -277,8 +281,8 @@ fn core_errors_full_coverage() {
   let _ = hash_of(&code);
 
   // Empty.
-  assert_eq!(Empty::default(), Empty);
-  assert_eq!(hash_of(&Empty), hash_of(&Empty::default()));
+  assert_eq!(default_of::<Empty>(), Empty);
+  assert_eq!(hash_of(&Empty), hash_of(&default_of::<Empty>()));
 
   // FixedConversionError.
   let mut prec = FixedConversionError::ExcessPrecision(19);
@@ -319,7 +323,7 @@ fn core_errors_full_coverage() {
   assert!(bf.to_string().contains("2048"));
 
   let se = InvalidSignatureHexError::new();
-  assert_eq!(se, InvalidSignatureHexError::default());
+  assert_eq!(se, default_of::<InvalidSignatureHexError>());
   assert!(!se.to_string().is_empty());
 
   // InvalidSubaccountNameError.
@@ -1514,8 +1518,8 @@ mod alloc_tests {
     assert_eq!(place.spot_leverage(), Some(true));
     assert_eq!(place.borrow_margin(), Some(false));
 
-    let places =
-      PlaceOrdersExecute::new(ThinVec::from_slice(&[place.clone()])).with_stop_on_failure(true);
+    let places = PlaceOrdersExecute::new(ThinVec::from_slice(core::slice::from_ref(&place)))
+      .with_stop_on_failure(true);
     assert_eq!(places.orders().len(), 1);
     assert_eq!(places.stop_on_failure(), Some(true));
     assert_eq!(PlaceOrderResponse::new(digest).digest(), digest);
@@ -2636,7 +2640,8 @@ mod serde_alloc_tests {
     let executes = [
       GatewayExecute::PlaceOrder(Box::new(place.clone())),
       GatewayExecute::PlaceOrders(
-        PlaceOrdersExecute::new(ThinVec::from_slice(&[place.clone()])).with_stop_on_failure(true),
+        PlaceOrdersExecute::new(ThinVec::from_slice(core::slice::from_ref(&place)))
+          .with_stop_on_failure(true),
       ),
       GatewayExecute::CancelOrders(cancel_exec),
       GatewayExecute::CancelProductOrders(cancel_prod_exec),
