@@ -1025,3 +1025,359 @@ mod serde_alloc_tests {
     assert!(v2_gw.request().is_query());
   }
 }
+
+#[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
+mod serde_utils_internal_tests {
+  use core::fmt;
+  use std::{collections::BTreeMap, string::String, vec, vec::Vec};
+
+  use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as DeError, IgnoredAny, IntoDeserializer, Unexpected, Visitor},
+  };
+
+  use crate::{
+    TimestampMs, TimestampSec,
+    utils::serde::{
+      BufferedValue, opt_u64_as_str, ts_ms_as_int, ts_sec_as_int, u64_as_str, u64_num_or_str,
+      u64_str_or_num,
+    },
+  };
+
+  #[derive(Debug, PartialEq, Eq)]
+  struct RawBytes(Vec<u8>);
+
+  impl<'de> Deserialize<'de> for RawBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      struct BytesVisitor;
+
+      impl Visitor<'_> for BytesVisitor {
+        type Value = RawBytes;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+          f.write_str("byte buffer")
+        }
+
+        fn visit_bytes<E: DeError>(self, v: &[u8]) -> Result<Self::Value, E> {
+          Ok(RawBytes(v.to_vec()))
+        }
+
+        fn visit_byte_buf<E: DeError>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+          Ok(RawBytes(v))
+        }
+      }
+
+      deserializer.deserialize_byte_buf(BytesVisitor)
+    }
+  }
+
+  #[derive(Debug, PartialEq, Eq, Deserialize)]
+  struct NewtypeU64(u64);
+
+  #[derive(Debug, PartialEq, Eq, Deserialize)]
+  enum SampleEnum {
+    Unit,
+    Newtype(u64),
+  }
+
+  enum FeedKind {
+    Bool,
+    I64,
+    U64,
+    I128,
+    U128,
+    F64,
+    Char,
+    Str,
+    String,
+    Bytes,
+    ByteBuf,
+    None,
+    Some,
+    Unit,
+    Newtype,
+    InvalidType,
+  }
+
+  struct FeedDeserializer(FeedKind);
+
+  impl<'de> Deserializer<'de> for FeedDeserializer {
+    type Error = serde::de::value::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+      match self.0 {
+        FeedKind::Bool => visitor.visit_bool(true),
+        FeedKind::I64 => visitor.visit_i64(-7),
+        FeedKind::U64 => visitor.visit_u64(9),
+        FeedKind::I128 => visitor.visit_i128(-99),
+        FeedKind::U128 => visitor.visit_u128(199),
+        FeedKind::F64 => visitor.visit_f64(2.5),
+        FeedKind::Char => visitor.visit_char('z'),
+        FeedKind::Str => visitor.visit_str("borrowed"),
+        FeedKind::String => visitor.visit_string(String::from("owned")),
+        FeedKind::Bytes => visitor.visit_bytes(&[1, 2]),
+        FeedKind::ByteBuf => visitor.visit_byte_buf(vec![3, 4]),
+        FeedKind::None => visitor.visit_none(),
+        FeedKind::Some => visitor.visit_some(FeedDeserializer(FeedKind::U64)),
+        FeedKind::Unit => visitor.visit_unit(),
+        FeedKind::Newtype => visitor.visit_newtype_struct(FeedDeserializer(FeedKind::U64)),
+        FeedKind::InvalidType => Err(DeError::invalid_type(
+          Unexpected::Other("invalid"),
+          &visitor,
+        )),
+      }
+    }
+
+    serde::forward_to_deserialize_any! {
+      bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+      bytes byte_buf option unit unit_struct newtype_struct seq tuple
+      tuple_struct map struct enum identifier ignored_any
+    }
+  }
+
+  #[test]
+  fn buffered_value_and_deserializer_cover_all_variants() {
+    type ValErr = serde::de::value::Error;
+
+    assert!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::Bool))
+        .unwrap()
+        .deserialize_into::<bool, ValErr>()
+        .unwrap()
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::I64))
+        .unwrap()
+        .deserialize_into::<i64, ValErr>()
+        .unwrap(),
+      -7
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::U64))
+        .unwrap()
+        .deserialize_into::<u64, ValErr>()
+        .unwrap(),
+      9
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::I128))
+        .unwrap()
+        .deserialize_into::<i128, ValErr>()
+        .unwrap(),
+      -99
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::U128))
+        .unwrap()
+        .deserialize_into::<u128, ValErr>()
+        .unwrap(),
+      199
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::F64))
+        .unwrap()
+        .deserialize_into::<f64, ValErr>()
+        .unwrap()
+        .to_bits(),
+      2.5_f64.to_bits()
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::Char))
+        .unwrap()
+        .deserialize_into::<char, ValErr>()
+        .unwrap(),
+      'z'
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::Str))
+        .unwrap()
+        .deserialize_into::<String, ValErr>()
+        .unwrap(),
+      "borrowed"
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::String))
+        .unwrap()
+        .deserialize_into::<Option<String>, ValErr>()
+        .unwrap(),
+      Some(String::from("owned"))
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::Bytes))
+        .unwrap()
+        .deserialize_into::<RawBytes, ValErr>()
+        .unwrap(),
+      RawBytes(vec![1, 2])
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::ByteBuf))
+        .unwrap()
+        .deserialize_into::<RawBytes, ValErr>()
+        .unwrap(),
+      RawBytes(vec![3, 4])
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::None))
+        .unwrap()
+        .deserialize_into::<Option<u64>, ValErr>()
+        .unwrap(),
+      None
+    );
+    let () = BufferedValue::deserialize(FeedDeserializer(FeedKind::Unit))
+      .unwrap()
+      .deserialize_into::<(), ValErr>()
+      .unwrap();
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::Some))
+        .unwrap()
+        .deserialize_into::<u64, ValErr>()
+        .unwrap(),
+      9
+    );
+    assert_eq!(
+      BufferedValue::deserialize(FeedDeserializer(FeedKind::Newtype))
+        .unwrap()
+        .deserialize_into::<NewtypeU64, ValErr>()
+        .unwrap(),
+      NewtypeU64(9)
+    );
+    assert!(BufferedValue::deserialize(FeedDeserializer(FeedKind::InvalidType)).is_err());
+
+    // Seq, Map, IntoDeserializer, enum (Str, Map, fallback error), and IgnoredAny.
+    let seq_buf: BufferedValue = serde_json::from_str("[1,2,3]").unwrap();
+    assert_eq!(
+      Vec::<u64>::deserialize(IntoDeserializer::<ValErr>::into_deserializer(seq_buf)).unwrap(),
+      vec![1, 2, 3]
+    );
+    let map_buf: BufferedValue = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
+    let map: BTreeMap<String, u64> = map_buf.deserialize_into::<_, ValErr>().unwrap();
+    assert_eq!(map.get("b"), Some(&2));
+
+    assert_eq!(
+      BufferedValue::Str(String::from("Unit"))
+        .deserialize_into::<SampleEnum, ValErr>()
+        .unwrap(),
+      SampleEnum::Unit
+    );
+    assert_eq!(
+      BufferedValue::Map(vec![(
+        BufferedValue::Str(String::from("Newtype")),
+        BufferedValue::U64(11),
+      )])
+      .deserialize_into::<SampleEnum, ValErr>()
+      .unwrap(),
+      SampleEnum::Newtype(11)
+    );
+    assert!(
+      BufferedValue::U64(11)
+        .deserialize_into::<SampleEnum, ValErr>()
+        .is_err()
+    );
+    let _ignored: IgnoredAny = BufferedValue::Null.deserialize_into::<_, ValErr>().unwrap();
+  }
+
+  #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+  struct HelperWire {
+    #[serde(with = "u64_as_str")]
+    exact: u64,
+    #[serde(default, with = "opt_u64_as_str")]
+    opt: Option<u64>,
+    #[serde(with = "u64_str_or_num")]
+    str_or_num: u64,
+    #[serde(with = "u64_num_or_str")]
+    num_or_str: u64,
+    #[serde(with = "ts_ms_as_int")]
+    ts_ms: TimestampMs,
+    #[serde(with = "ts_sec_as_int")]
+    ts_sec: TimestampSec,
+  }
+
+  #[test]
+  fn serde_numeric_and_timestamp_helpers_cover_all_branches() {
+    type ValErr = serde::de::value::Error;
+
+    let w = HelperWire {
+      exact: 42,
+      opt: Some(7),
+      str_or_num: 9,
+      num_or_str: 13,
+      ts_ms: TimestampMs::new(1_700_000_000_123),
+      ts_sec: TimestampSec::new(1_700_000_000),
+    };
+    let json = serde_json::to_string(&w).unwrap();
+    assert_eq!(
+      json,
+      r#"{"exact":"42","opt":"7","str_or_num":"9","num_or_str":13,"ts_ms":1700000000123,"ts_sec":1700000000}"#
+    );
+    assert_eq!(serde_json::from_str::<HelperWire>(&json).unwrap(), w);
+
+    // Serialize None for opt_u64_as_str and deserialize alternate representations.
+    let w_none = HelperWire { opt: None, ..w };
+    let json_none = serde_json::to_string(&w_none).unwrap();
+    assert!(json_none.contains(r#""opt":null"#));
+    assert_eq!(
+      serde_json::from_str::<HelperWire>(&json_none).unwrap(),
+      w_none
+    );
+
+    // String/integer cross-acceptance for u64_str_or_num, u64_num_or_str, ts_ms_as_int, ts_sec_as_int.
+    let mixed = r#"{"exact":"0","opt":null,"str_or_num":9,"num_or_str":"13","ts_ms":"1700000000123","ts_sec":"1700000000"}"#;
+    let parsed: HelperWire = serde_json::from_str(mixed).unwrap();
+    assert_eq!(parsed.exact, 0);
+    assert_eq!(parsed.opt, None);
+    assert_eq!(parsed.str_or_num, 9);
+    assert_eq!(parsed.num_or_str, 13);
+
+    // opt_u64_as_str visitor branches: visit_none, visit_unit, visit_str (ok & err), expecting.
+    assert_eq!(
+      opt_u64_as_str::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::Null
+      ))
+      .unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_u64_as_str::deserialize(FeedDeserializer(FeedKind::Unit)).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_u64_as_str::deserialize(FeedDeserializer(FeedKind::None)).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_u64_as_str::deserialize(serde::de::value::StrDeserializer::<ValErr>::new("55")).unwrap(),
+      Some(55)
+    );
+    assert!(
+      opt_u64_as_str::deserialize(serde::de::value::StrDeserializer::<ValErr>::new("bad")).is_err()
+    );
+    assert!(opt_u64_as_str::deserialize(FeedDeserializer(FeedKind::InvalidType)).is_err());
+
+    // u64_str_or_num visitor branches: visit_u64, visit_i64 (pos & neg), visit_str (ok & err), expecting.
+    assert_eq!(
+      u64_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::I64(77)
+      ))
+      .unwrap(),
+      77
+    );
+    assert!(
+      u64_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::I64(-1)
+      ))
+      .is_err()
+    );
+    assert!(
+      u64_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::Str(String::from("bad"))
+      ))
+      .is_err()
+    );
+    assert!(
+      u64_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::Bool(true)
+      ))
+      .is_err()
+    );
+  }
+}
