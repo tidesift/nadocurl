@@ -62,7 +62,7 @@ use nadocurl::{
       Contracts, DynamicFeeQuoteQuery, FeeRatesQuery, GatewayQuery, IsolatedPositionsQuery,
       LinkedSignerQuery, MarketLiquidityQuery, MarketPriceQuery, MarketPricesQuery, MaxNlpQuery,
       MaxOrderSizeQuery, MaxWithdrawableQuery, NlpLockedBalancesQuery, NoncesQuery, OrderQuery,
-      OrdersQuery, SubaccountInfoQuery, SymbolsQuery,
+      OrderSignersQuery, OrdersQuery, SubaccountInfoQuery, SymbolsQuery,
     },
     rewards::{LeaderboardRankType, PointsLeaderboardQuery},
     trigger::ListTwapExecutionsQuery,
@@ -1039,7 +1039,7 @@ fn tier0_public_ws_sync_strict_serde() {
       } else {
         match ws.next_response::<SequencerStatus>(read_timeout) {
           Ok(Some(resp)) => {
-            if let Err(err) = resp.into_result() {
+            if let Err(err) = resp.into_data() {
               record_failure(&mut failures, "sync ws v1 Status body", format!("{err:?}"));
             }
           }
@@ -1055,7 +1055,7 @@ fn tier0_public_ws_sync_strict_serde() {
         );
       } else {
         match ws.next_response::<Contracts>(read_timeout) {
-          Ok(Some(resp)) => match resp.into_result() {
+          Ok(Some(resp)) => match resp.into_data() {
             Ok(contracts) => check_cond(
               &mut failures,
               "sync ws v1 Contracts",
@@ -1093,7 +1093,7 @@ fn tier0_public_ws_sync_strict_serde() {
       } else {
         match ws.next_response::<SequencerStatus>(read_timeout) {
           Ok(Some(resp)) => {
-            if let Err(err) = resp.into_result() {
+            if let Err(err) = resp.into_data() {
               record_failure(&mut failures, "sync ws v2 Status body", format!("{err:?}"));
             }
           }
@@ -1117,7 +1117,7 @@ fn tier0_public_ws_sync_strict_serde() {
       );
       for idx in 1..=2 {
         match ws.next_response::<Contracts>(read_timeout) {
-          Ok(Some(resp)) => match resp.into_result() {
+          Ok(Some(resp)) => match resp.into_data() {
             Ok(contracts) => check_cond(
               &mut failures,
               "sync ws v2 pipeline Contracts",
@@ -1227,7 +1227,7 @@ fn tier0_public_ws_async_strict_serde() {
         } else {
           match tokio::time::timeout(io_timeout, ws.next_response::<SequencerStatus>()).await {
             Ok(Ok(resp)) => {
-              if let Err(err) = resp.into_result() {
+              if let Err(err) = resp.into_data() {
                 record_failure(&mut failures, "async ws v1 Status body", format!("{err:?}"));
               }
             }
@@ -1245,7 +1245,7 @@ fn tier0_public_ws_async_strict_serde() {
           );
         } else {
           match tokio::time::timeout(io_timeout, ws.next_response::<Contracts>()).await {
-            Ok(Ok(resp)) => match resp.into_result() {
+            Ok(Ok(resp)) => match resp.into_data() {
               Ok(contracts) => check_cond(
                 &mut failures,
                 "async ws v1 Contracts",
@@ -1300,7 +1300,7 @@ fn tier0_public_ws_async_strict_serde() {
         );
         for idx in 1..=2 {
           match tokio::time::timeout(io_timeout, ws.next_response::<Contracts>()).await {
-            Ok(Ok(resp)) => match resp.into_result() {
+            Ok(Ok(resp)) => match resp.into_data() {
               Ok(contracts) => check_cond(
                 &mut failures,
                 "async ws v2 pipeline Contracts",

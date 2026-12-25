@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use nadocurl_types::{
-  Decimal, EvmAddress, GatewayResponse, I128X18, OrderDigest, OrderSide, ProductId, ProductType,
-  Subaccount, Symbol, ThinVec, TimestampMs, TimestampSec, TradingStatus,
+  Decimal, EvmAddress, GatewayResponse, I128X18, OrderDigest, OrderNonce, OrderSide, ProductId,
+  ProductType, Subaccount, Symbol, ThinVec, TimestampMs, TimestampSec, TradingStatus,
   archive::{
     ArchiveQuery, ArchiveSnapshotsQuery, EventsLimit, EventsQuery, EventsResponse, FundingRate,
     FundingRateHistory, HistoricalOrdersResponse, IsolatedSubaccountsResponse,
@@ -17,7 +17,7 @@ use nadocurl_types::{
     OraclePricesResponse, PerpPricesResponse, PortfolioPeriod, PortfolioResponse, SequencerBacklog,
   },
   gateway::{
-    execute::{CancelOrdersExecute, CancelOrdersTx, GatewayExecute},
+    execute::{CancelOrdersExecute, Cancellation, GatewayExecute},
     query::{
       DynamicFeeQuote, DynamicFeeQuoteKind, DynamicFeeQuoteQuery, GatewayQuery, NlpLockedBalances,
       NlpPoolInfo, OrderSigners, OrdersQuery, SubaccountOrders, SymbolsData,
@@ -93,7 +93,7 @@ fn gateway_symbols_soft_reduce_only_and_not_tradable() {
   }"#;
 
   let resp: GatewayResponse<SymbolsData> = serde_json::from_str(raw).unwrap();
-  let data = resp.into_result().unwrap();
+  let data = resp.into_data().unwrap();
   assert_eq!(
     data
       .symbols()
@@ -159,7 +159,7 @@ fn gateway_orders_nlp_pool_open_orders_locked_balances_signers_and_dynamic_fee_q
     }}"#
   );
   let orders_resp: GatewayResponse<SubaccountOrders> = serde_json::from_str(&orders_raw).unwrap();
-  let orders = orders_resp.into_result().unwrap();
+  let orders = orders_resp.into_data().unwrap();
   assert_eq!(orders.product_orders().len(), 1);
   assert_eq!(orders.product_orders()[0].product_id(), ProductId::new(2));
   assert_eq!(orders.product_orders()[0].orders()[0].id(), Some(99));
@@ -217,7 +217,7 @@ fn gateway_orders_nlp_pool_open_orders_locked_balances_signers_and_dynamic_fee_q
     }}"#
   );
   let nlp_resp: GatewayResponse<NlpPoolInfo> = serde_json::from_str(&nlp_raw).unwrap();
-  let nlp = nlp_resp.into_result().unwrap();
+  let nlp = nlp_resp.into_data().unwrap();
   assert_eq!(nlp.nlp_pools()[0].open_orders().len(), 1);
   assert_eq!(nlp.nlp_pools()[0].open_orders()[0].id(), Some(42));
   assert_eq!(
@@ -245,7 +245,7 @@ fn gateway_orders_nlp_pool_open_orders_locked_balances_signers_and_dynamic_fee_q
   let locked: NlpLockedBalances =
     serde_json::from_str::<GatewayResponse<NlpLockedBalances>>(locked_raw)
       .unwrap()
-      .into_result()
+      .into_data()
       .unwrap();
   assert_eq!(locked.balance_locked().product_id(), ProductId::new(11));
   assert_eq!(locked.locked_balances().len(), 1);
@@ -264,7 +264,7 @@ fn gateway_orders_nlp_pool_open_orders_locked_balances_signers_and_dynamic_fee_q
   );
   let signers: OrderSigners = serde_json::from_str::<GatewayResponse<OrderSigners>>(&signers_raw)
     .unwrap()
-    .into_result()
+    .into_data()
     .unwrap();
   assert_eq!(
     signers.order_signers(),
@@ -287,7 +287,7 @@ fn gateway_orders_nlp_pool_open_orders_locked_balances_signers_and_dynamic_fee_q
   }"#;
   let dfq: DynamicFeeQuote = serde_json::from_str::<GatewayResponse<DynamicFeeQuote>>(dfq_raw)
     .unwrap()
-    .into_result()
+    .into_data()
     .unwrap();
   assert_eq!(dfq.required_fee_x18(), I128X18::ZERO);
   assert_eq!(dfq.fee_cap_x18(), I128X18::ONE);
@@ -628,10 +628,7 @@ fn archive_orders_matches_events_and_portfolio() {
   );
   let matches: MatchesResponse = serde_json::from_str(&matches_raw).unwrap();
   assert_eq!(matches.matches()[0].is_taker(), Some(true));
-  assert_eq!(
-    matches.txs()[0].tx().unwrap().tx_type().as_str(),
-    "match_orders"
-  );
+  assert_eq!(matches.txs()[0].tx().unwrap().tx_type(), "match_orders");
 
   // EventsQuery serializes tagged EventsLimit::Raw and EventsResponse decodes ArchiveProduct.
   let ev_q = ArchiveQuery::Events(EventsQuery::new().with_limit(EventsLimit::Raw(2)));
@@ -838,7 +835,7 @@ fn rewards_nado_points_leaderboard_and_xstocks() {
     ]"#
   );
   let xstocks: Vec<XStockMetadata> = serde_json::from_str(&xstocks_raw).unwrap();
-  assert_eq!(xstocks[0].market_id().as_str(), "115");
+  assert_eq!(xstocks[0].market_id(), "115");
   assert!(xstocks[0].tokens()[0].is_xstock());
 }
 
@@ -855,11 +852,11 @@ fn ws_gateway_untagged_and_subscriptions_default_list_ack() {
   assert_eq!(query_frame.correlation_id(), None);
 
   let cancel = CancelOrdersExecute::new(
-    CancelOrdersTx::new(
+    Cancellation::new(
       Subaccount::from_hex(TEST_SUBACCOUNT_HEX).unwrap(),
       ThinVec::from_slice(&[ProductId::new(2)]),
       ThinVec::from_slice(&[OrderDigest::from_hex(TEST_DIGEST_HEX).unwrap()]),
-      1234,
+      OrderNonce::new(1234),
     ),
     nadocurl_types::SignatureHex::from_static(TEST_SIG_HEX),
   )
@@ -883,11 +880,7 @@ fn ws_gateway_untagged_and_subscriptions_default_list_ack() {
     "id": 2
   }"#;
   let ack: WsAck = serde_json::from_str(ack_raw).unwrap();
-  let list: &WsSubscriptionsList = ack
-    .result()
-    .unwrap()
-    .try_unwrap_subscriptions_ref()
-    .unwrap();
+  let list: &WsSubscriptionsList = ack.result().unwrap();
   assert_eq!(list.subscriptions().len(), 2);
   assert_eq!(list.subscriptions()[0], WsStreamSpec::Default);
 
