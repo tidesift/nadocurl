@@ -63,6 +63,27 @@ impl Decimal {
       .map_err(ParseDecimalError::new)
   }
 
+  /// Parses a decimal string accepting scientific notation (for example, `"1e-5"`).
+  #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
+  #[inline]
+  pub(crate) fn from_str_or_scientific(s: &str) -> Result<Self, ParseDecimalError> {
+    rust_decimal::Decimal::from_str_exact(s)
+      .or_else(|_| rust_decimal::Decimal::from_scientific(s))
+      .map(Self)
+      .map_err(ParseDecimalError::new)
+  }
+
+  /// Parses a formatted IEEE-754 floating-point string into a [`Decimal`], rounding trailing
+  /// fractional digits beyond 28 decimal places if required.
+  #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
+  #[inline]
+  pub(crate) fn from_float_str(s: &str) -> Result<Self, ParseDecimalError> {
+    <rust_decimal::Decimal as FromStr>::from_str(s)
+      .or_else(|_| rust_decimal::Decimal::from_scientific(s))
+      .map(Self)
+      .map_err(ParseDecimalError::new)
+  }
+
   /// Constructs a `Decimal` from a scaled signed integer (`unscaled * 10^-decimals`).
   ///
   /// Returns `None` if `decimals > 28` or the value overflows 96-bit decimal precision.

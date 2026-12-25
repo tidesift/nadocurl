@@ -19,16 +19,16 @@ pub use execute::{
   WithdrawCollateralExecute, WithdrawCollateralV2, WithdrawCollateralV2Execute,
 };
 pub use query::{
-  AllProducts, BookInfo, Contracts, DynamicFeeQuote, DynamicFeeQuoteQuery, EdgeAllProducts,
-  FeeRates, FeeRatesQuery, GatewayQuery, HealthGroup, HealthGroups, HealthSnapshot, Insurance,
-  IsolatedPosition, IsolatedPositions, IsolatedPositionsQuery, LinkedSigner, LinkedSignerQuery,
-  MarketLiquidityQuery, MarketPrice, MarketPriceQuery, MarketPrices, MarketPricesQuery,
-  MaxNlpAmount, MaxNlpQuery, MaxOrderSize, MaxOrderSizeQuery, MaxWithdrawable,
-  MaxWithdrawableQuery, NlpLockedBalance, NlpLockedBalances, NlpLockedBalancesQuery, NlpPool,
-  NlpPoolInfo, Nonces, NoncesQuery, OpenOrder, OrderBook, OrderQuery, OrderSignerInfo,
-  OrderSigners, OrderSignersQuery, OrdersQuery, PerpBalance, PerpBalanceAmount, PerpProduct,
-  PerpProductState, ProductOrders, RiskParams, SpotBalance, SpotBalanceAmount, SpotProduct,
-  SpotProductConfig, SpotProductState, SubaccountInfo, SubaccountInfoQuery, SubaccountOrders,
-  SymbolInfo, SymbolsData, SymbolsMap, SymbolsQuery,
+  AllProducts, BookInfo, Contracts, DynamicFeeQuote, DynamicFeeQuoteKind, DynamicFeeQuoteQuery,
+  EdgeAllProducts, FeeRates, FeeRatesQuery, GatewayQuery, HealthGroup, HealthGroups,
+  HealthSnapshot, Insurance, IsolatedPosition, IsolatedPositions, IsolatedPositionsQuery,
+  LinkedSigner, LinkedSignerQuery, MarketLiquidityQuery, MarketPrice, MarketPriceQuery,
+  MarketPrices, MarketPricesQuery, MaxNlpAmount, MaxNlpQuery, MaxOrderSize, MaxOrderSizeQuery,
+  MaxWithdrawable, MaxWithdrawableQuery, NlpLockedBalance, NlpLockedBalances,
+  NlpLockedBalancesQuery, NlpPool, NlpPoolInfo, Nonces, NoncesQuery, OpenOrder, OrderBook,
+  OrderQuery, OrderSigners, OrderSignersQuery, OrdersQuery, PerpBalance, PerpBalanceAmount,
+  PerpProduct, PerpProductState, ProductOrderList, ProductOrders, RiskParams, SpotBalance,
+  SpotBalanceAmount, SpotProduct, SpotProductConfig, SpotProductState, SubaccountInfo,
+  SubaccountInfoQuery, SubaccountOrders, SymbolInfo, SymbolsData, SymbolsMap, SymbolsQuery,
 };
 pub use v2::{V2Asset, V2Contract, V2OrderBook, V2Ticker, V2Trade};

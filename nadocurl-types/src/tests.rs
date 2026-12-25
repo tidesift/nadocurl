@@ -724,7 +724,7 @@ mod serde_alloc_tests {
     assert!(iso.isolated_positions().is_empty());
 
     let locked: NlpLockedBalances = serde_json::from_str(
-      r#"{"balance_locked":"50000000000000000000","balance_unlocked":"10000000000000000000","locked_balances":[{"balance":"50000000000000000000","unlocked_at":"1797100000"}]}"#,
+      r#"{"balance_locked":{"product_id":11,"balance":{"amount":"50000000000000000000"}},"balance_unlocked":{"product_id":11,"balance":{"amount":"10000000000000000000"}},"locked_balances":[{"balance":{"product_id":11,"balance":{"amount":"50000000000000000000"}},"unlocked_at":"1797100000"}]}"#,
     )
     .unwrap();
     assert_eq!(locked.locked_balances().len(), 1);
@@ -751,10 +751,9 @@ mod serde_alloc_tests {
         .unwrap();
     assert_eq!(linked.linked_signer(), EvmAddress::MAINNET_ENDPOINT);
 
-    let signers: OrderSigners = serde_json::from_str(
-      r#"{"order_signers":[{"signer":"0x698d87105274292b5673367dec81874ce3633ac2","active":true}]}"#,
-    )
-    .unwrap();
+    let signers: OrderSigners =
+      serde_json::from_str(r#"{"order_signers":["0x698d87105274292b5673367dec81874ce3633ac2"]}"#)
+        .unwrap();
     assert_eq!(signers.order_signers().len(), 1);
   }
 
@@ -802,13 +801,14 @@ mod serde_alloc_tests {
     assert_eq!(v2_book.timestamp().as_millis(), 1_797_009_460_121);
 
     let v2_trade: V2Trade = serde_json::from_str(
-      r#"{"ticker_id":"BTC-PERP_USDT0","trade_id":999,"price":"46851.5","base_filled":"0.5","quote_filled":"23425.75","timestamp":1797009460121,"trade_type":"buy"}"#,
+      r#"{"product_id":2,"ticker_id":"BTC-PERP_USDT0","trade_id":999,"price":46851.5,"base_filled":0.5,"quote_filled":23425.75,"timestamp":1797009460,"trade_type":"buy"}"#,
     )
     .unwrap();
     assert_eq!(v2_trade.trade_type(), OrderSide::Buy);
+    assert_eq!(v2_trade.timestamp(), TimestampSec::new(1_797_009_460));
 
     let v2_contract: V2Contract = serde_json::from_str(
-      r#"{"ticker_id":"BTC-PERP_USDT0","base_currency":"BTC","quote_currency":"USDT0","product_id":2,"last_price":"46851.0","base_volume":"1000.0","quote_volume":"46851000.0","product_type":"perp","contract_price":"46851.0","contract_price_currency":"USDT0","open_interest":"500.0","open_interest_usd":"23425500.0","index_price":"46850.5","mark_price":"46851.2","funding_rate":"0.0001","next_funding_rate_timestamp":1797012000,"price_change_percent_24h":"2.35"}"#,
+      r#"{"ticker_id":"BTC-PERP_USDT0","base_currency":"BTC","quote_currency":"USDT0","product_id":2,"last_price":46851.0,"base_volume":1000.0,"quote_volume":46851000.0,"product_type":"perpetual","contract_price":46851.0,"contract_price_currency":"USDT0","open_interest":500.0,"open_interest_usd":23425500.0,"index_price":46850.5,"mark_price":46851.2,"funding_rate":0.0001,"next_funding_rate_timestamp":1797012000,"price_change_percent_24h":2.35,"funding_interval_minutes":60.0}"#,
     )
     .unwrap();
     assert_eq!(v2_contract.product_type(), ProductType::Perp);
@@ -824,7 +824,7 @@ mod serde_alloc_tests {
     );
 
     let funding_hist: FundingRateHistory = serde_json::from_str(
-      r#"{"funding_rates":{"2":{"product_id":2,"funding_rate_x18":"100000000000000","update_time":"1797009460"}}}"#,
+      r#"{"2":{"product_id":2,"funding_rate_x18":"100000000000000","update_time":"1797009460"}}"#,
     )
     .unwrap();
     assert!(
@@ -834,14 +834,14 @@ mod serde_alloc_tests {
     );
 
     let market_snap: MarketSnapshot = serde_json::from_str(
-      r#"{"timestamp":"1797009460","cumulative_users":"12000","daily_active_users":450,"tvl":"50000000000000000000000000","cumulative_volumes":{"2":"1000000000000000000000000"}}"#,
+      r#"{"timestamp":1797009460,"cumulative_users":"12000","daily_active_users":450,"tvl":"50000000000000000000000000","cumulative_volumes":{"2":"1000000000000000000000000"}}"#,
     )
     .unwrap();
     assert_eq!(market_snap.cumulative_users(), 12_000);
     assert_eq!(market_snap.daily_active_users(), 450);
 
     let nlp_snaps: NlpSnapshotsResponse = serde_json::from_str(
-      r#"{"snapshots":[{"submission_idx":"500","timestamp":"1797009460","cumulative_volume":"1000000000000000000000","cumulative_trades":"88","cumulative_mint_usdc":"500000000000000000000","cumulative_burn_usdc":"100000000000000000000","cumulative_pnl":"25000000000000000000","tvl":"425000000000000000000","oracle_price_x18":"1050000000000000000","depositors":14}]}"#,
+      r#"{"snapshots":[{"submission_idx":"500","timestamp":"1797009460","cumulative_volume":"1000000000000000000000","cumulative_trades":"88","cumulative_mint_quote":"500000000000000000000","cumulative_burn_quote":"100000000000000000000","cumulative_pnl":"25000000000000000000","tvl":"425000000000000000000","oracle_price_x18":"1050000000000000000","depositors":14}]}"#,
     )
     .unwrap();
     assert_eq!(nlp_snaps.snapshots()[0].depositors(), 14);
@@ -880,17 +880,17 @@ mod serde_alloc_tests {
     assert!(twap_list.executions().is_empty());
 
     let rewards: RewardsResponse<RewardsSummary> = serde_json::from_str(
-      r#"{"data":{"address":"0x05ec92d78ed421f3d3ada77ffde167106565974e","total_points":"12345.67","rank":7,"epochs":[]}}"#,
+      r#"{"data":{"points_per_epoch":[],"all_time_points":{"points":"1000000000000000000","rank":7,"tier":2}}}"#,
     )
     .unwrap();
-    assert_eq!(rewards.data().unwrap().rank(), Some(7));
+    assert_eq!(rewards.data().unwrap().all_time_points().rank(), 7);
 
     let xstock: XStockMetadata = serde_json::from_str(
-      r#"{"product_id":70,"symbol":"NVDA-PERP","underlying_ticker":"NVDA","issuer":"Backed","market_open":true}"#,
+      r#"{"marketId":"115","marketType":null,"network":"prod","tokens":[{"address":"0x4c1ae29c159838fc1b224636e28e086eb69101f7","symbol":"wQQQx","decimals":18,"isXstock":true}],"createdAt":"2026-06-19T15:06:46Z"}"#,
     )
     .unwrap();
-    assert_eq!(xstock.underlying_ticker(), "NVDA");
-    assert_eq!(xstock.issuer(), "Backed");
+    assert_eq!(xstock.market_id(), "115");
+    assert_eq!(xstock.network(), "prod");
   }
 
   #[test]
@@ -1018,11 +1018,10 @@ mod serde_alloc_tests {
       CandlestickGranularity::FiveMinutes
     );
 
-    // Gateway WS v2 multiplexed request with query BEFORE id.
-    let v2_gw: WsV2GatewayRequest =
-      serde_json::from_str(r#"{"query":{"type":"contracts"},"id":42}"#).unwrap();
-    assert_eq!(v2_gw.id(), 42);
-    assert!(v2_gw.request().is_query());
+    // Gateway WS v2 untagged query request.
+    let v2_gw: WsV2GatewayRequest = serde_json::from_str(r#"{"type":"contracts"}"#).unwrap();
+    assert!(v2_gw.is_query());
+    assert_eq!(v2_gw.correlation_id(), None);
   }
 }
 
@@ -1037,10 +1036,10 @@ mod serde_utils_internal_tests {
   };
 
   use crate::{
-    TimestampMs, TimestampSec,
+    Decimal, ThinVec, TimestampMs, TimestampSec,
     utils::serde::{
-      BufferedValue, opt_u64_as_str, ts_ms_as_int, ts_sec_as_int, u64_as_str, u64_num_or_str,
-      u64_str_or_num,
+      BufferedValue, decimal_pair_vec, decimal_str_or_num, opt_decimal_str_or_num, opt_u64_as_str,
+      ts_ms_as_int, ts_sec_as_int, u64_as_str, u64_num_or_str, u64_str_or_num,
     },
   };
 
@@ -1376,6 +1375,89 @@ mod serde_utils_internal_tests {
     assert!(
       u64_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
         BufferedValue::Bool(true)
+      ))
+      .is_err()
+    );
+  }
+
+  #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+  struct DecimalHelperWire {
+    #[serde(with = "decimal_str_or_num")]
+    val: Decimal,
+    #[serde(default, with = "opt_decimal_str_or_num")]
+    opt: Option<Decimal>,
+    #[serde(with = "decimal_pair_vec")]
+    pairs: ThinVec<[Decimal; 2]>,
+  }
+
+  #[test]
+  fn serde_decimal_helpers_cover_str_num_scientific_and_errors() {
+    type ValErr = serde::de::value::Error;
+
+    let wire = DecimalHelperWire {
+      val: Decimal::from_str_exact("12.5").unwrap(),
+      opt: Some(Decimal::from_str_exact("0.0001").unwrap()),
+      pairs: ThinVec::from_slice(&[[Decimal::from(100), Decimal::from_str_exact("0.5").unwrap()]]),
+    };
+    let json = serde_json::to_string(&wire).unwrap();
+    assert_eq!(
+      serde_json::from_str::<DecimalHelperWire>(&json).unwrap(),
+      wire
+    );
+
+    let from_nums: DecimalHelperWire =
+      serde_json::from_str(r#"{"val":12.5,"opt":1e-4,"pairs":[[100.0,"0.5"]]}"#).unwrap();
+    assert_eq!(from_nums.val, wire.val);
+    assert_eq!(from_nums.opt, wire.opt);
+    assert_eq!(from_nums.pairs, wire.pairs);
+
+    let with_null: DecimalHelperWire =
+      serde_json::from_str(r#"{"val":"-5","opt":null,"pairs":[]}"#).unwrap();
+    assert_eq!(with_null.val, Decimal::from(-5));
+    assert_eq!(with_null.opt, None);
+    assert!(
+      serde_json::to_string(&with_null)
+        .unwrap()
+        .contains(r#""opt":null"#)
+    );
+
+    assert_eq!(
+      decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::I64(-9)
+      ))
+      .unwrap(),
+      Decimal::from(-9)
+    );
+    assert_eq!(
+      decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::U64(9)
+      ))
+      .unwrap(),
+      Decimal::from(9)
+    );
+    assert!(
+      decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::F64(f64::NAN)
+      ))
+      .is_err()
+    );
+    assert!(
+      decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::Str(String::from("nope"))
+      ))
+      .is_err()
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(FeedDeserializer(FeedKind::Unit)).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_decimal_str_or_num::deserialize(FeedDeserializer(FeedKind::None)).unwrap(),
+      None
+    );
+    assert!(
+      opt_decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+        BufferedValue::F64(f64::INFINITY)
       ))
       .is_err()
     );

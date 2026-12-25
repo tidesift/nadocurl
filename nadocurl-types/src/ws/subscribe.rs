@@ -94,6 +94,8 @@ pub enum WsStreamSpec {
   OrderUpdate(WsSubaccountStream),
   /// Private subaccount position changes (`"position_change"`; requires prior `authenticate`).
   PositionChange(WsSubaccountStream),
+  /// Default connection stream placeholder returned by `method: "list"` (`"default"`).
+  Default,
 }
 
 impl WsStreamSpec {
@@ -110,6 +112,7 @@ impl WsStreamSpec {
       Self::Fill(_) => "fill",
       Self::OrderUpdate(_) => "order_update",
       Self::PositionChange(_) => "position_change",
+      Self::Default => "default",
     }
   }
 
@@ -126,6 +129,7 @@ impl WsStreamSpec {
       Self::Fill(_) => WsStreamType::Fill,
       Self::OrderUpdate(_) => WsStreamType::OrderUpdate,
       Self::PositionChange(_) => WsStreamType::PositionChange,
+      Self::Default => WsStreamType::Default,
     }
   }
 
@@ -161,6 +165,7 @@ const _: () = {
     "fill",
     "order_update",
     "position_change",
+    "default",
   ];
 
   #[derive(Serialize)]
@@ -175,6 +180,7 @@ const _: () = {
     Fill(&'a WsSubaccountStream),
     OrderUpdate(&'a WsSubaccountStream),
     PositionChange(&'a WsSubaccountStream),
+    Default {},
   }
 
   impl Serialize for WsStreamSpec {
@@ -189,6 +195,7 @@ const _: () = {
         Self::Fill(v) => WsStreamSpecRef::Fill(v),
         Self::OrderUpdate(v) => WsStreamSpecRef::OrderUpdate(v),
         Self::PositionChange(v) => WsStreamSpecRef::PositionChange(v),
+        Self::Default => WsStreamSpecRef::Default {},
       };
       wire.serialize(serializer)
     }
@@ -233,6 +240,10 @@ const _: () = {
             "fill" => Ok(WsStreamSpec::Fill(body.deserialize_into()?)),
             "order_update" => Ok(WsStreamSpec::OrderUpdate(body.deserialize_into()?)),
             "position_change" => Ok(WsStreamSpec::PositionChange(body.deserialize_into()?)),
+            "default" => {
+              let _: crate::error::Empty = body.deserialize_into()?;
+              Ok(WsStreamSpec::Default)
+            }
             other => Err(A::Error::unknown_variant(other, STREAM_VARIANTS)),
           }
         }
@@ -605,11 +616,12 @@ const _: () = {
   }
 };
 
-/// Active stream list returned inside [`WsAck::result`] for `method: "list"`.
+/// Active stream list returned inside [`WsAck::result`] for `method: "list"`, serialized directly
+/// as a JSON array of [`WsStreamSpec`] objects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct WsSubscriptionsList {
   /// Currently active stream subscriptions on the socket.
   #[view(get(const = false))]
@@ -617,7 +629,7 @@ pub struct WsSubscriptionsList {
 }
 
 /// Server acknowledgement or error response on `/gateway/v1/subscribe`
-/// (`{"result": null, "id": 1}`, `{"result": {"subscriptions": [...]}, "id": 2}`, or
+/// (`{"result": null, "id": 1}`, `{"result": [{"type": "default"}], "id": 2}`, or
 /// `{"error": "...", "id": 1}`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]

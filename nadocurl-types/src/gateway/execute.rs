@@ -138,7 +138,11 @@ pub struct Cancellation {
 
 /// Execute payload for `cancel_orders`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct CancelOrdersExecute {
@@ -146,6 +150,13 @@ pub struct CancelOrdersExecute {
   tx: Cancellation,
   /// EIP-712 signature hex string.
   signature: SignatureHex,
+  /// Optional client-assigned numeric request ID echoed on Gateway WS responses.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  id: Option<u64>,
 }
 
 /// Response data returned on `cancel_orders` and `cancel_product_orders`.
@@ -196,6 +207,13 @@ pub struct CancelProductOrdersExecute {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   digest: Option<OrderDigest>,
+  /// Optional client-assigned numeric request ID echoed on Gateway WS responses.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  id: Option<u64>,
 }
 
 /// Atomic cancel-and-replace execute payload (`cancel_and_place`).

@@ -13,6 +13,7 @@ use vitrina::View;
 
 use crate::{
   enums::{HealthKind, OrderType, ProductType, TradingStatus},
+  error::ParseEnumError,
   fixed::I128X18,
   ids::{
     ChainId, EvmAddress, OrderAppendix, OrderDigest, OrderNonce, ProductId, Subaccount, Symbol,
@@ -379,6 +380,25 @@ pub struct OpenOrder {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   order_type: Option<OrderType>,
+  /// Optional client-assigned numeric order ID.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  id: Option<u64>,
+}
+
+/// Per-product open order group inside [`SubaccountOrders`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct ProductOrderList {
+  /// Target product ID.
+  product_id: ProductId,
+  /// Currently open orders on `product_id`.
+  #[view(get(const = false))]
+  orders: ThinVec<OpenOrder>,
 }
 
 /// Open orders for a subaccount across one or more products (`query?type=orders`).
@@ -389,9 +409,9 @@ pub struct OpenOrder {
 pub struct SubaccountOrders {
   /// Owning subaccount.
   sender: Subaccount,
-  /// Currently open orders.
+  /// Open orders grouped by product ID.
   #[view(get(const = false))]
-  orders: ThinVec<OpenOrder>,
+  product_orders: ThinVec<ProductOrderList>,
 }
 
 /// Open orders scoped to a single `(sender, product_id)` pair.
@@ -428,12 +448,23 @@ pub struct HealthSnapshot {
 
 /// Inner balance wrapper on [`SpotBalance`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct SpotBalanceAmount {
   /// Signed spot balance (`> 0` deposit/holding, `< 0` money-market borrow, in `x18`).
   amount: I128X18,
+  /// Optional last cumulative funding snapshot (`x18`, present on some NLP balance payloads).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  last_cumulative_funding_x18: Option<I128X18>,
 }
 
 /// Subaccount spot balance entry inside [`SubaccountInfo`].
@@ -639,6 +670,10 @@ pub struct NlpPool {
   balance_weight_x18: I128X18,
   /// Full embedded cross-margin state of the pool subaccount.
   subaccount_info: Box<SubaccountInfo>,
+  /// Currently resting open orders held by this NLP vault pool.
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  open_orders: ThinVec<OpenOrder>,
 }
 
 /// Response payload for `query?type=nlp_pool_info`.
@@ -658,8 +693,8 @@ pub struct NlpPoolInfo {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct NlpLockedBalance {
-  /// Locked NLP share quantity (`x18`).
-  balance: I128X18,
+  /// Locked NLP share spot balance.
+  balance: SpotBalance,
   /// Unlock timestamp in Unix seconds.
   unlocked_at: TimestampSec,
 }
@@ -670,10 +705,10 @@ pub struct NlpLockedBalance {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct NlpLockedBalances {
-  /// Total locked NLP share balance (`x18`).
-  balance_locked: I128X18,
-  /// Total unlocked NLP share balance eligible for immediate burn (`x18`).
-  balance_unlocked: I128X18,
+  /// Total locked NLP share spot balance.
+  balance_locked: SpotBalance,
+  /// Total unlocked NLP share spot balance eligible for immediate burn.
+  balance_unlocked: SpotBalance,
   /// Individual lockup entries with unlock timestamps.
   #[view(get(const = false))]
   locked_balances: ThinVec<NlpLockedBalance>,
@@ -708,18 +743,45 @@ pub struct FeeRates {
   fee_tier: Option<u32>,
 }
 
+/// Operation kind priced by `query?type=dynamic_fee_quote` (`"withdrawal"` or `"transfer_quote"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum DynamicFeeQuoteKind {
+  /// Dynamic sequencer fee quote for `withdraw_collateral_v2` (`"withdrawal"`).
+  #[view(str = "withdrawal")]
+  #[cfg_attr(feature = "serde", serde(rename = "withdrawal"))]
+  Withdrawal,
+  /// Dynamic sequencer fee quote for `transfer_quote_v2` (`"transfer_quote"`).
+  #[view(str = "transfer_quote")]
+  #[cfg_attr(feature = "serde", serde(rename = "transfer_quote"))]
+  TransferQuote,
+}
+
+impl DynamicFeeQuoteKind {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "withdrawal" => Ok(Self::Withdrawal),
+      "transfer_quote" => Ok(Self::TransferQuote),
+      _ => Err(ParseEnumError::new("DynamicFeeQuoteKind")),
+    }
+  }
+}
+
+closed_str_enum_impls!(DynamicFeeQuoteKind, ParseEnumError);
+
 /// Dynamic sequencer fee quote returned by `query?type=dynamic_fee_quote`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct DynamicFeeQuote {
-  /// Target spot product ID.
-  product_id: ProductId,
-  /// Quoted dynamic sequencer fee (`x18`).
-  fee_x18: I128X18,
-  /// Quote expiration timestamp in Unix seconds.
-  expiration: TimestampSec,
+  /// Fee the request would be charged right now (`x18`, never above `fee_cap_x18`).
+  required_fee_x18: I128X18,
+  /// Flat V1 fee cap for this withdrawal or transfer (`x18`).
+  fee_cap_x18: I128X18,
+  /// Current V2 demand pressure (`0` to `1e18`, `x18`).
+  pressure_x18: I128X18,
 }
 
 /// Correlated `[spot_product_id, perp_product_id]` health offset pair inside [`HealthGroups`].
@@ -776,37 +838,15 @@ pub struct LinkedSigner {
   linked_signer: EvmAddress,
 }
 
-/// Single trade-only order signer record inside [`OrderSigners`].
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct OrderSignerInfo {
-  /// Authorized order signer EVM address.
-  signer: EvmAddress,
-  /// Optional signer expiration timestamp in Unix seconds.
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  expiration: Option<TimestampSec>,
-  /// Optional active flag.
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  active: Option<bool>,
-}
-
 /// Response payload for `query?type=order_signers`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct OrderSigners {
-  /// Delegated trade-only order signers for the subaccount.
+  /// Delegated trade-only order signer EVM addresses for the subaccount.
   #[view(get(const = false))]
-  order_signers: ThinVec<OrderSignerInfo>,
+  order_signers: ThinVec<EvmAddress>,
 }
 
 /// Insurance fund balance returned by `query?type=insurance`.
@@ -917,20 +957,10 @@ pub struct OrderQuery {
 pub struct OrdersQuery {
   /// Subaccount whose open orders are requested.
   sender: Subaccount,
-  /// Optional single product ID filter.
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  product_id: Option<ProductId>,
-  /// Optional multi-product ID filter.
-  #[view(option, default(value = None), get(const = false))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  product_ids: Option<ThinVec<ProductId>>,
+  /// Product IDs to retrieve open orders for.
+  #[view(default(value = ThinVec::empty()), get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  product_ids: ThinVec<ProductId>,
 }
 
 /// Query parameters for `type = "subaccount_info"`.
@@ -1071,12 +1101,56 @@ pub struct FeeRatesQuery {
 
 /// Query parameters for `type = "dynamic_fee_quote"`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct DynamicFeeQuoteQuery {
-  /// Spot product ID to quote.
-  product_id: ProductId,
+  /// Target V2 operation class (`"withdrawal"` or `"transfer_quote"`).
+  kind: DynamicFeeQuoteKind,
+  /// 32-byte sender subaccount.
+  sender: Subaccount,
+  /// Spot product ID to withdraw (required when `kind == DynamicFeeQuoteKind::Withdrawal`).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  product_id: Option<ProductId>,
+  /// 32-byte recipient subaccount (required when `kind == DynamicFeeQuoteKind::TransferQuote`).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  recipient: Option<Subaccount>,
+}
+
+impl DynamicFeeQuoteQuery {
+  /// Creates a `dynamic_fee_quote` query for a V2 collateral withdrawal.
+  #[inline]
+  pub const fn withdrawal(sender: Subaccount, product_id: ProductId) -> Self {
+    Self {
+      kind: DynamicFeeQuoteKind::Withdrawal,
+      sender,
+      product_id: Some(product_id),
+      recipient: None,
+    }
+  }
+
+  /// Creates a `dynamic_fee_quote` query for a V2 quote transfer.
+  #[inline]
+  pub const fn transfer_quote(sender: Subaccount, recipient: Subaccount) -> Self {
+    Self {
+      kind: DynamicFeeQuoteKind::TransferQuote,
+      sender,
+      product_id: None,
+      recipient: Some(recipient),
+    }
+  }
 }
 
 /// Query parameters for `type = "linked_signer"`.

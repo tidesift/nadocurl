@@ -20,9 +20,9 @@ pub enum ProductType {
   #[view(str = "spot")]
   #[cfg_attr(feature = "serde", serde(rename = "spot"))]
   Spot,
-  /// Perpetual futures contract (`"perp"`).
+  /// Perpetual futures contract (`"perp"`, or `"perpetual"` on v2 contracts).
   #[view(str = "perp")]
-  #[cfg_attr(feature = "serde", serde(rename = "perp"))]
+  #[cfg_attr(feature = "serde", serde(rename = "perp", alias = "perpetual"))]
   Perp,
 }
 
@@ -452,10 +452,15 @@ pub enum TradingStatus {
   Live,
   /// Only position-reducing orders are accepted (`"reduce_only"`).
   ReduceOnly,
+  /// Only position-reducing orders are accepted during off-hours or low activity
+  /// (`"soft_reduce_only"`).
+  SoftReduceOnly,
   /// Only maker post-only orders are accepted (`"post_only"`).
   PostOnly,
   /// Temporarily halted (`"paused"`).
   Paused,
+  /// Market accepts no orders (`"not_tradable"`).
+  NotTradable,
   /// Permanently delisted (`"delisted"`).
   Delisted,
   /// Unrecognized wire value (rejected under `strict-serde`).
@@ -470,8 +475,10 @@ impl TradingStatus {
     match self {
       Self::Live => "live",
       Self::ReduceOnly => "reduce_only",
+      Self::SoftReduceOnly => "soft_reduce_only",
       Self::PostOnly => "post_only",
       Self::Paused => "paused",
+      Self::NotTradable => "not_tradable",
       Self::Delisted => "delisted",
       Self::Other(s) => s.as_str(),
     }
@@ -481,8 +488,10 @@ impl TradingStatus {
     match s {
       "live" => Some(Self::Live),
       "reduce_only" => Some(Self::ReduceOnly),
+      "soft_reduce_only" => Some(Self::SoftReduceOnly),
       "post_only" => Some(Self::PostOnly),
       "paused" => Some(Self::Paused),
+      "not_tradable" => Some(Self::NotTradable),
       "delisted" => Some(Self::Delisted),
       _ => None,
     }
@@ -769,6 +778,8 @@ pub enum WsStreamType {
   OrderUpdate,
   /// Private subaccount position change stream (`"position_change"`).
   PositionChange,
+  /// Default connection stream placeholder returned by `method: "list"` (`"default"`).
+  Default,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -788,6 +799,7 @@ impl WsStreamType {
       Self::Fill => "fill",
       Self::OrderUpdate => "order_update",
       Self::PositionChange => "position_change",
+      Self::Default => "default",
       Self::Other(s) => s.as_str(),
     }
   }
@@ -809,6 +821,7 @@ impl WsStreamType {
       "fill" => Some(Self::Fill),
       "order_update" => Some(Self::OrderUpdate),
       "position_change" => Some(Self::PositionChange),
+      "default" => Some(Self::Default),
       _ => None,
     }
   }

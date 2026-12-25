@@ -990,16 +990,16 @@ mod alloc_tests {
     WsMethod, WsStreamType,
     archive::{
       ArchiveProductQuery, ArchiveProductsQuery, ArchiveQuery, ArchiveSnapshotsQuery,
-      ArchiveSubaccountQuery, CandlesticksQuery, DirectDepositAddress, EventsQuery, FundingRate,
-      HistoricalOrdersQuery, MarketNetFees, MatchesQuery, OraclePrice, PerpPrice,
-      PortfolioHistoryPoint, QuotePrice,
+      ArchiveSubaccountQuery, CandlesticksQuery, DirectDepositAddress, EventsLimit, EventsQuery,
+      FundingRate, HistoricalOrdersQuery, MarketNetFees, MarketSnapshotsQuery, MatchesQuery,
+      OraclePrice, PerpPrice, PortfolioCountPoint, PortfolioPeriod, PortfolioPoint, QuotePrice,
     },
     gateway::{
-      Contracts, DynamicFeeQuote, DynamicFeeQuoteQuery, FeeRatesQuery, GatewayQuery, HealthGroup,
-      HealthSnapshot, Insurance, IsolatedPositionsQuery, LinkedSigner, LinkedSignerQuery,
-      MarketLiquidityQuery, MarketPrice, MarketPriceQuery, MarketPricesQuery, MaxNlpQuery,
-      MaxOrderSize, MaxOrderSizeQuery, MaxWithdrawable, MaxWithdrawableQuery, NlpLockedBalance,
-      NlpLockedBalancesQuery, Nonces, NoncesQuery, OrderQuery, OrderSignerInfo, OrderSignersQuery,
+      Contracts, DynamicFeeQuote, DynamicFeeQuoteKind, DynamicFeeQuoteQuery, FeeRatesQuery,
+      GatewayQuery, HealthGroup, HealthSnapshot, Insurance, IsolatedPositionsQuery, LinkedSigner,
+      LinkedSignerQuery, MarketLiquidityQuery, MarketPrice, MarketPriceQuery, MarketPricesQuery,
+      MaxNlpQuery, MaxOrderSize, MaxOrderSizeQuery, MaxWithdrawable, MaxWithdrawableQuery,
+      NlpLockedBalance, NlpLockedBalancesQuery, Nonces, NoncesQuery, OrderQuery, OrderSignersQuery,
       OrdersQuery, PerpBalance, PerpBalanceAmount, SpotBalance, SpotBalanceAmount,
       SubaccountInfoQuery, SymbolsQuery,
       execute::{
@@ -1404,21 +1404,20 @@ mod alloc_tests {
       MaxWithdrawable::new(I128X18::ONE).max_withdrawable(),
       I128X18::ONE
     );
-    let locked = NlpLockedBalance::new(I128X18::ONE, TimestampSec::new(999));
-    assert_eq!(locked.balance(), I128X18::ONE);
+    let locked = NlpLockedBalance::new(
+      SpotBalance::new(ProductId::new(11), SpotBalanceAmount::new(I128X18::ONE)),
+      TimestampSec::new(999),
+    );
+    assert_eq!(locked.balance().balance().amount(), I128X18::ONE);
     assert_eq!(locked.unlocked_at(), TimestampSec::new(999));
-    let dfq = DynamicFeeQuote::new(ProductId::QUOTE, I128X18::ONE, TimestampSec::new(123));
-    assert_eq!(dfq.product_id(), ProductId::QUOTE);
-    assert_eq!(dfq.fee_x18(), I128X18::ONE);
-    assert_eq!(dfq.expiration(), TimestampSec::new(123));
+    let dfq = DynamicFeeQuote::new(I128X18::ZERO, I128X18::ONE, I128X18::ZERO);
+    assert_eq!(dfq.required_fee_x18(), I128X18::ZERO);
+    assert_eq!(dfq.fee_cap_x18(), I128X18::ONE);
+    assert_eq!(dfq.pressure_x18(), I128X18::ZERO);
     let hg = HealthGroup::new(ProductId::new(1), pid);
     assert_eq!(hg.spot_product_id(), ProductId::new(1));
     assert_eq!(hg.perp_product_id(), pid);
     assert_eq!(LinkedSigner::new(addr).linked_signer(), addr);
-    let osi = OrderSignerInfo::new(addr, Some(TimestampSec::new(500)), Some(true));
-    assert_eq!(osi.signer(), addr);
-    assert_eq!(osi.expiration(), Some(TimestampSec::new(500)));
-    assert_eq!(osi.active(), Some(true));
     assert_eq!(Insurance::new(I128X18::ONE).insurance(), I128X18::ONE);
 
     // Gateway query request builders.
@@ -1437,12 +1436,9 @@ mod alloc_tests {
     );
     let oq = OrderQuery::new(pid, digest);
     assert_eq!((oq.product_id(), oq.digest()), (pid, digest));
-    let osq = OrdersQuery::new(sub)
-      .with_product_id(pid)
-      .with_product_ids(ThinVec::from_slice(&[pid]));
+    let osq = OrdersQuery::new(sub).with_product_ids(ThinVec::from_slice(&[pid]));
     assert_eq!(osq.sender(), sub);
-    assert_eq!(osq.product_id(), Some(pid));
-    assert_eq!(osq.product_ids(), Some([pid].as_slice()));
+    assert_eq!(osq.product_ids(), &[pid]);
     let siq =
       SubaccountInfoQuery::new(sub).with_txns(ThinVec::from_slice(&[Utf8Bytes::from_static("{}")]));
     assert_eq!(siq.subaccount(), sub);
@@ -1468,10 +1464,13 @@ mod alloc_tests {
     assert_eq!((mnq.sender(), mnq.spot_leverage()), (sub, Some(true)));
     assert_eq!(NlpLockedBalancesQuery::new(sub).subaccount(), sub);
     assert_eq!(FeeRatesQuery::new(sub).sender(), sub);
-    assert_eq!(
-      DynamicFeeQuoteQuery::new(ProductId::QUOTE).product_id(),
-      ProductId::QUOTE
-    );
+    let dfq_w = DynamicFeeQuoteQuery::withdrawal(sub, ProductId::QUOTE);
+    assert_eq!(dfq_w.kind(), DynamicFeeQuoteKind::Withdrawal);
+    assert_eq!(dfq_w.sender(), sub);
+    assert_eq!(dfq_w.product_id(), Some(ProductId::QUOTE));
+    let dfq_t = DynamicFeeQuoteQuery::transfer_quote(sub, sub);
+    assert_eq!(dfq_t.kind(), DynamicFeeQuoteKind::TransferQuote);
+    assert_eq!(dfq_t.recipient(), Some(sub));
     assert_eq!(LinkedSignerQuery::new(sub).subaccount(), sub);
     assert_eq!(OrderSignersQuery::new(sub).subaccount(), sub);
 
@@ -1691,10 +1690,11 @@ mod alloc_tests {
         "match_orders",
       )]))
       .with_isolated(false)
-      .with_limit(15)
+      .with_limit(EventsLimit::Raw(15))
       .with_max_time(TimestampSec::new(300))
       .with_idx(9);
     assert_eq!(eq.event_types().unwrap().len(), 1);
+    assert_eq!(eq.limit(), Some(EventsLimit::Raw(15)));
     assert_eq!(eq.idx(), Some(9));
 
     let fr = FundingRate::new(pid, I128X18::ONE, TimestampSec::new(10));
@@ -1732,26 +1732,14 @@ mod alloc_tests {
       (mnf.product_id(), mnf.net_fees_x18(), mnf.timestamp()),
       (pid, I128X18::ONE, TimestampSec::new(13))
     );
-    let php = PortfolioHistoryPoint::new(
-      TimestampSec::new(14),
-      I128X18::ONE,
-      I128X18::ZERO,
-      I128X18::from_whole(5),
-    );
+    let pt = PortfolioPoint::new(TimestampSec::new(14), Decimal::ONE);
     assert_eq!(
-      (
-        php.timestamp(),
-        php.equity_x18(),
-        php.pnl_x18(),
-        php.volume_x18()
-      ),
-      (
-        TimestampSec::new(14),
-        I128X18::ONE,
-        I128X18::ZERO,
-        I128X18::from_whole(5)
-      )
+      (pt.timestamp(), pt.value()),
+      (TimestampSec::new(14), Decimal::ONE)
     );
+    let cnt = PortfolioCountPoint::new(TimestampSec::new(14), 3);
+    assert_eq!((cnt.timestamp(), cnt.count()), (TimestampSec::new(14), 3));
+    assert!(PortfolioPeriod::from("day").is_day());
     assert_eq!(DirectDepositAddress::new(addr).v1_address(), addr);
     assert_eq!(QuotePrice::new(I128X18::ONE).price_x18(), I128X18::ONE);
     assert_eq!(ArchiveProductQuery::new(pid).product_id(), pid);
@@ -1766,6 +1754,9 @@ mod alloc_tests {
       (asq.granularity(), asq.count(), asq.max_time()),
       (3_600, Some(24), Some(TimestampSec::new(500)))
     );
+    let msq = MarketSnapshotsQuery::new(asq).with_product_ids(ThinVec::from_slice(&[pid]));
+    assert_eq!(msq.interval().granularity(), 3_600);
+    assert_eq!(msq.product_ids(), Some([pid].as_slice()));
     assert_eq!(ArchiveSubaccountQuery::new(sub).subaccount(), sub);
     assert!(ArchiveQuery::QuotePrice(Empty).is_quote_price());
     assert!(ArchiveQuery::SequencerBacklog(Empty).is_sequencer_backlog());
@@ -1955,16 +1946,15 @@ mod alloc_tests {
 
     let gw_q = WsGatewayRequest::Query(GatewayQuery::Status);
     assert!(gw_q.is_query());
+    assert_eq!(gw_q.correlation_id(), None);
     let gw_e = WsGatewayRequest::Execute(Box::new(GatewayExecute::PlaceOrder(Box::new(place))));
     assert!(gw_e.is_execute());
-    let v2_q = WsV2GatewayRequest::query(1, GatewayQuery::Status);
-    assert_eq!(v2_q.id(), 1);
-    assert!(v2_q.request().is_query());
-    let v2_e = WsV2GatewayRequest::execute(2, GatewayExecute::CancelOrders(cancel_exec));
-    assert_eq!(v2_e.id(), 2);
-    assert!(v2_e.request().is_execute());
-    let v2_raw = WsV2GatewayRequest::new(3, gw_q);
-    assert_eq!(v2_raw.id(), 3);
+    assert_eq!(gw_e.correlation_id(), Some(5));
+    let v2_q = WsV2GatewayRequest::query(GatewayQuery::Status);
+    assert!(v2_q.is_query());
+    let v2_e = WsV2GatewayRequest::execute(GatewayExecute::CancelOrders(cancel_exec.with_id(2)));
+    assert!(v2_e.is_execute());
+    assert_eq!(v2_e.correlation_id(), Some(2));
   }
 }
 
@@ -1979,12 +1969,13 @@ mod serde_alloc_tests {
     archive::{
       ArchiveProductQuery, ArchiveProductsQuery, ArchiveQuery, ArchiveSnapshotsQuery,
       ArchiveSubaccountQuery, CandlesticksQuery, CandlesticksResponse, DirectDepositAddress,
-      EventsQuery, EventsResponse, FastWithdrawalSignature, FundingRate, FundingRateHistory,
-      HistoricalOrdersQuery, HistoricalOrdersResponse, InterestAndFunding, IsolatedSubaccountInfo,
-      LinkedSignerEvent, LiquidationFeedEntry, MarketNetFees, MarketSnapshot, MatchesQuery,
-      MatchesResponse, NlpPayment, NlpSnapshotsResponse, OraclePrice, OrderSignerEvent, PerpPrice,
-      PortfolioHistoryPoint, PortfolioSummary, ProductSnapshot, QuotePrice, SequencerBacklog,
-      SubaccountSnapshot, TxSignatureRecord,
+      EventsLimit, EventsQuery, EventsResponse, FastWithdrawalSignature, FundingRate,
+      FundingRateHistory, HistoricalOrdersQuery, HistoricalOrdersResponse, InterestAndFunding,
+      IsolatedSubaccountInfo, IsolatedSubaccountsResponse, LinkedSignerEvent, LiquidationFeedEntry,
+      MarketNetFees, MarketSnapshot, MarketSnapshotsQuery, MarketSnapshotsResponse, MatchesQuery,
+      MatchesResponse, NlpPayment, NlpSnapshotsResponse, OraclePrice, OraclePricesResponse,
+      OrderSignerEvent, PerpPrice, PerpPricesResponse, PortfolioResponse, ProductSnapshot,
+      QuotePrice, SequencerBacklog, SubaccountSnapshot, TxSignatureRecord,
     },
     gateway::{
       AllProducts, CancelAndPlaceExecute, CancelOrdersExecute, CancelOrdersResponse,
@@ -2007,7 +1998,10 @@ mod serde_alloc_tests {
         WithdrawCollateralV2, WithdrawCollateralV2Execute,
       },
     },
-    rewards::{PointsLeaderboardEntry, RewardsResponse, RewardsSummary, XStockMetadata},
+    rewards::{
+      LeaderboardRankType, LeaderboardSortOrder, PointsLeaderboardQuery, PointsLeaderboardResponse,
+      QualificationStatus, RewardsQuery, RewardsResponse, RewardsSummary, XStockMetadata,
+    },
     trigger::{
       DependencyUpdate, ListTriggerOrdersQuery, ListTriggerOrdersResponse, ListTriggerOrdersTx,
       ListTwapExecutionsQuery, ListTwapExecutionsResponse, PlaceTriggerOrderExecute,
@@ -2497,12 +2491,13 @@ mod serde_alloc_tests {
     assert_eq!(oo.order_type(), Some(OrderType::PostOnly));
 
     let sub_orders: SubaccountOrders = serde_json::from_str(&format!(
-      r#"{{"sender":"{SUB_HEX}","orders":[{open_order_json}]}}"#
+      r#"{{"sender":"{SUB_HEX}","product_orders":[{{"product_id":2,"orders":[{open_order_json}]}}]}}"#
     ))
     .unwrap();
     let sub_orders = round_trip(&sub_orders);
     assert_eq!(sub_orders.sender().to_string(), SUB_HEX);
-    assert_eq!(sub_orders.orders().len(), 1);
+    assert_eq!(sub_orders.product_orders().len(), 1);
+    assert_eq!(sub_orders.product_orders()[0].orders().len(), 1);
 
     let prod_orders: ProductOrders = serde_json::from_str(&format!(
       r#"{{"sender":"{SUB_HEX}","product_id":2,"orders":[{open_order_json}]}}"#
@@ -2522,12 +2517,12 @@ mod serde_alloc_tests {
     assert_eq!(mna.max_nlp_amount(), Some(I128X18::from_raw(20)));
 
     let locked: NlpLockedBalances = serde_json::from_str(
-      r#"{"balance_locked":"5","balance_unlocked":"6","locked_balances":[{"balance":"5","unlocked_at":"100"}]}"#,
+      r#"{"balance_locked":{"product_id":11,"balance":{"amount":"5"}},"balance_unlocked":{"product_id":11,"balance":{"amount":"6"}},"locked_balances":[{"balance":{"product_id":11,"balance":{"amount":"5"}},"unlocked_at":"100"}]}"#,
     )
     .unwrap();
     let locked = round_trip(&locked);
-    assert_eq!(locked.balance_locked().raw(), 5);
-    assert_eq!(locked.balance_unlocked().raw(), 6);
+    assert_eq!(locked.balance_locked().balance().amount().raw(), 5);
+    assert_eq!(locked.balance_unlocked().balance().amount().raw(), 6);
     assert_eq!(locked.locked_balances().len(), 1);
 
     let fees: FeeRates = serde_json::from_str(
@@ -2544,19 +2539,17 @@ mod serde_alloc_tests {
     assert_eq!(fees.fee_tier(), Some(1));
 
     let _ = round_trip(&DynamicFeeQuote::new(
-      ProductId::QUOTE,
+      I128X18::ZERO,
       I128X18::ONE,
-      TimestampSec::new(100),
+      I128X18::ZERO,
     ));
     let hg = round_trip(&HealthGroup::new(ProductId::new(1), ProductId::new(2)));
     assert_eq!(hg.spot_product_id(), ProductId::new(1));
     let hgs: HealthGroups = serde_json::from_str(r#"{"health_groups":[[1,2]]}"#).unwrap();
     let _ = round_trip(&hgs);
     let _ = round_trip(&LinkedSigner::new(EvmAddress::MAINNET_ENDPOINT));
-    let os: OrderSigners = serde_json::from_str(&format!(
-      r#"{{"order_signers":[{{"signer":"{ADDR_HEX}","expiration":"999","active":true}}]}}"#
-    ))
-    .unwrap();
+    let os: OrderSigners =
+      serde_json::from_str(&format!(r#"{{"order_signers":["{ADDR_HEX}"]}}"#)).unwrap();
     let os = round_trip(&os);
     assert_eq!(os.order_signers().len(), 1);
     let _ = round_trip(&Insurance::new(I128X18::ONE));
@@ -2576,7 +2569,7 @@ mod serde_alloc_tests {
       GatewayQuery::MarketPrice(MarketPriceQuery::new(pid)),
       GatewayQuery::MarketPrices(MarketPricesQuery::new(ThinVec::from_slice(&[pid]))),
       GatewayQuery::Order(OrderQuery::new(pid, digest)),
-      GatewayQuery::Orders(OrdersQuery::new(sub).with_product_id(pid)),
+      GatewayQuery::Orders(OrdersQuery::new(sub).with_product_ids(ThinVec::from_slice(&[pid]))),
       GatewayQuery::SubaccountInfo(SubaccountInfoQuery::new(sub)),
       GatewayQuery::IsolatedPositions(IsolatedPositionsQuery::new(sub)),
       GatewayQuery::MaxOrderSize(MaxOrderSizeQuery::new(
@@ -2591,7 +2584,7 @@ mod serde_alloc_tests {
       GatewayQuery::NlpPoolInfo,
       GatewayQuery::NlpLockedBalances(NlpLockedBalancesQuery::new(sub)),
       GatewayQuery::FeeRates(FeeRatesQuery::new(sub)),
-      GatewayQuery::DynamicFeeQuote(DynamicFeeQuoteQuery::new(ProductId::QUOTE)),
+      GatewayQuery::DynamicFeeQuote(DynamicFeeQuoteQuery::withdrawal(sub, ProductId::QUOTE)),
       GatewayQuery::HealthGroups,
       GatewayQuery::LinkedSigner(LinkedSignerQuery::new(sub)),
       GatewayQuery::OrderSigners(OrderSignersQuery::new(sub)),
@@ -2712,8 +2705,8 @@ mod serde_alloc_tests {
     assert_eq!(asset.symbol().as_str(), "USDT0");
     assert_eq!(asset.name(), "Tether");
     assert_eq!(asset.market_type(), Some(ProductType::Spot));
-    assert_eq!(asset.taker_fee().to_string(), "0.0003");
-    assert_eq!(asset.maker_fee().to_string(), "0.0001");
+    assert_eq!(asset.taker_fee().unwrap().to_string(), "0.0003");
+    assert_eq!(asset.maker_fee().unwrap().to_string(), "0.0001");
     assert!(asset.can_withdraw());
     assert!(asset.can_deposit());
 
@@ -2745,16 +2738,17 @@ mod serde_alloc_tests {
     assert_eq!(ticker.low(), Some(Decimal::from(49_000_u32)));
 
     let trade: V2Trade = serde_json::from_str(
-      r#"{"ticker_id":"BTC-PERP_USDT0","trade_id":"999","price":"50000","base_filled":"1","quote_filled":"50000","timestamp":"1700000000123","trade_type":"sell"}"#,
+      r#"{"product_id":2,"ticker_id":"BTC-PERP_USDT0","trade_id":"999","price":"50000","base_filled":"1","quote_filled":"50000","timestamp":"1700000000","trade_type":"sell"}"#,
     )
     .unwrap();
     let trade = round_trip(&trade);
+    assert_eq!(trade.product_id(), Some(ProductId::new(2)));
     assert_eq!(trade.ticker_id().as_str(), "BTC-PERP_USDT0");
     assert_eq!(trade.trade_id(), 999);
     assert_eq!(trade.price(), Decimal::from(50_000_u32));
     assert_eq!(trade.base_filled(), Decimal::ONE);
     assert_eq!(trade.quote_filled(), Decimal::from(50_000_u32));
-    assert_eq!(trade.timestamp(), TimestampMs::new(1_700_000_000_123));
+    assert_eq!(trade.timestamp(), TimestampSec::new(1_700_000_000));
     assert_eq!(trade.trade_type(), OrderSide::Sell);
 
     let contract: V2Contract = serde_json::from_str(
@@ -2909,10 +2903,9 @@ mod serde_alloc_tests {
 
     // Funding, interest, oracle, perp, product/market/nlp snapshots, portfolio, signers, liquidation, backlog, signatures.
     let _ = round_trip(&FundingRate::new(pid, I128X18::ONE, TimestampSec::new(10)));
-    let frh: FundingRateHistory = serde_json::from_str(
-      r#"{"funding_rates":{"2":{"product_id":2,"funding_rate_x18":"10","update_time":"100"}}}"#,
-    )
-    .unwrap();
+    let frh: FundingRateHistory =
+      serde_json::from_str(r#"{"2":{"product_id":2,"funding_rate_x18":"10","update_time":"100"}}"#)
+        .unwrap();
     let frh = round_trip(&frh);
     assert_eq!(frh.funding_rates().len(), 1);
 
@@ -2927,12 +2920,22 @@ mod serde_alloc_tests {
     assert_eq!(iaf.timestamp(), TimestampSec::new(100));
 
     let _ = round_trip(&OraclePrice::new(pid, I128X18::ONE, TimestampSec::new(10)));
+    let opr: OraclePricesResponse = serde_json::from_str(
+      r#"{"prices":[{"product_id":2,"oracle_price_x18":"10","update_time":"100"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(round_trip(&opr).prices().len(), 1);
     let _ = round_trip(&PerpPrice::new(
       pid,
       I128X18::ONE,
       I128X18::from_whole(2),
       TimestampSec::new(10),
     ));
+    let ppr: PerpPricesResponse = serde_json::from_str(
+      r#"{"2":{"product_id":2,"index_price_x18":"10","mark_price_x18":"11","update_time":"100"}}"#,
+    )
+    .unwrap();
+    assert_eq!(round_trip(&ppr).perp_prices().len(), 1);
 
     let ps: ProductSnapshot = serde_json::from_str(
       r#"{"product_id":2,"submission_idx":"14","oracle_price_x18":"10","open_interest":"20","cumulative_funding_long_x18":"1","cumulative_funding_short_x18":"-1","total_deposits_normalized":"30","total_borrows_normalized":"5"}"#,
@@ -2952,7 +2955,7 @@ mod serde_alloc_tests {
     assert_eq!(ps.total_borrows_normalized(), Some(I128X18::from_raw(5)));
 
     let ms: MarketSnapshot = serde_json::from_str(
-      r#"{"timestamp":"100","cumulative_users":"10","daily_active_users":5,"tvl":"99","cumulative_volumes":{"2":"1"},"open_interests":{"2":"2"},"funding_rates":{"2":"3"},"oracle_prices":{"2":"4"}}"#,
+      r#"{"timestamp":100,"cumulative_users":"10","daily_active_users":5,"tvl":"99","cumulative_volumes":{"2":"1"},"open_interests":{"2":"2"},"funding_rates":{"2":"3"},"oracle_prices":{"2":"4"}}"#,
     )
     .unwrap();
     let ms = round_trip(&ms);
@@ -2964,6 +2967,8 @@ mod serde_alloc_tests {
     assert_eq!(ms.open_interests().len(), 1);
     assert_eq!(ms.funding_rates().len(), 1);
     assert_eq!(ms.oracle_prices().len(), 1);
+    let msr: MarketSnapshotsResponse = serde_json::from_str(r#"{"snapshots":[]}"#).unwrap();
+    assert!(round_trip(&msr).snapshots().is_empty());
 
     let _ = round_trip(&MarketNetFees::new(
       pid,
@@ -2971,28 +2976,20 @@ mod serde_alloc_tests {
       TimestampSec::new(10),
     ));
 
-    let port: PortfolioSummary = serde_json::from_str(&format!(
-      r#"{{"subaccount":"{SUB_HEX}","total_equity_x18":"100","unrealized_pnl_x18":"5","realized_pnl_x18":"10","cumulative_volume_x18":"1000","cumulative_fees_x18":"2","timestamp":"100"}}"#
-    ))
+    let port: PortfolioResponse = serde_json::from_str(
+      r#"[["day",{"accountValueHistory":[["100","123.45"]],"pnlHistory":[["100","5"]],"volumeHistory":[["100","1000"]],"tradeSizeHistory":[["100","10"]],"marketCountHistory":[["100","2"]]}]]"#,
+    )
     .unwrap();
     let port = round_trip(&port);
-    assert_eq!(port.subaccount(), sub);
-    assert_eq!(port.total_equity_x18().raw(), 100);
-    assert_eq!(port.unrealized_pnl_x18().raw(), 5);
-    assert_eq!(port.realized_pnl_x18().raw(), 10);
-    assert_eq!(port.cumulative_volume_x18().raw(), 1000);
-    assert_eq!(port.cumulative_fees_x18().raw(), 2);
-    assert_eq!(port.timestamp(), TimestampSec::new(100));
-
-    let _ = round_trip(&PortfolioHistoryPoint::new(
-      TimestampSec::new(100),
-      I128X18::ONE,
-      I128X18::ZERO,
-      I128X18::from_whole(2),
-    ));
+    assert_eq!(port.periods().len(), 1);
+    assert!(port.periods()[0].period().is_day());
+    assert_eq!(
+      port.periods()[0].timeframe().market_count_history()[0].count(),
+      2
+    );
 
     let nlp_snaps: NlpSnapshotsResponse = serde_json::from_str(
-      r#"{"snapshots":[{"submission_idx":"50","timestamp":"100","cumulative_volume":"1","cumulative_trades":"2","cumulative_mint_usdc":"3","cumulative_burn_usdc":"4","cumulative_pnl":"5","tvl":"6","oracle_price_x18":"7","depositors":8}]}"#,
+      r#"{"snapshots":[{"submission_idx":"50","timestamp":"100","cumulative_volume":"1","cumulative_trades":"2","cumulative_mint_quote":"3","cumulative_burn_quote":"4","cumulative_pnl":"5","tvl":"6","oracle_price_x18":"7","depositors":8}]}"#,
     )
     .unwrap();
     let nlp_snaps = round_trip(&nlp_snaps);
@@ -3001,8 +2998,8 @@ mod serde_alloc_tests {
     assert_eq!(ns.timestamp(), TimestampSec::new(100));
     assert_eq!(ns.cumulative_volume().raw(), 1);
     assert_eq!(ns.cumulative_trades(), 2);
-    assert_eq!(ns.cumulative_mint_usdc().raw(), 3);
-    assert_eq!(ns.cumulative_burn_usdc().raw(), 4);
+    assert_eq!(ns.cumulative_mint_quote().raw(), 3);
+    assert_eq!(ns.cumulative_burn_quote().raw(), 4);
     assert_eq!(ns.cumulative_pnl().raw(), 5);
     assert_eq!(ns.tvl().raw(), 6);
     assert_eq!(ns.oracle_price_x18().raw(), 7);
@@ -3048,6 +3045,9 @@ mod serde_alloc_tests {
     assert_eq!(isi.parent_subaccount(), sub);
     assert_eq!(isi.product_id(), pid);
     assert_eq!(isi.created_at(), TimestampSec::new(100));
+    let isr: IsolatedSubaccountsResponse =
+      serde_json::from_str(r#"{"isolated_subaccounts":[]}"#).unwrap();
+    assert!(round_trip(&isr).isolated_subaccounts().is_empty());
 
     let lfe: LiquidationFeedEntry = serde_json::from_str(&format!(
       r#"{{"liquidatee":"{SUB_HEX}","liquidator":"{SUB_HEX}","product_id":2,"amount":"-1","price_x18":"10","submission_idx":"54","timestamp":"100"}}"#
@@ -3113,13 +3113,16 @@ mod serde_alloc_tests {
       ArchiveQuery::Matches(MatchesQuery::default().with_idx(11)),
       ArchiveQuery::Events(
         EventsQuery::default()
-          .with_event_types(ThinVec::from_slice(&[Utf8Bytes::from_static("x")])),
+          .with_event_types(ThinVec::from_slice(&[Utf8Bytes::from_static("x")]))
+          .with_limit(EventsLimit::Txs(5)),
       ),
       ArchiveQuery::FundingRate(ArchiveProductQuery::new(pid)),
       ArchiveQuery::FundingRates(ArchiveProductsQuery::new(ThinVec::from_slice(&[pid]))),
       ArchiveQuery::OraclePrice(ArchiveProductsQuery::new(ThinVec::from_slice(&[pid]))),
       ArchiveQuery::PerpPrices(ArchiveProductsQuery::new(ThinVec::from_slice(&[pid]))),
-      ArchiveQuery::MarketSnapshots(ArchiveSnapshotsQuery::new(3_600).with_count(5)),
+      ArchiveQuery::MarketSnapshots(MarketSnapshotsQuery::new(
+        ArchiveSnapshotsQuery::new(3_600).with_count(5),
+      )),
       ArchiveQuery::NlpSnapshots(ArchiveSnapshotsQuery::new(3_600).with_count(5)),
       ArchiveQuery::Portfolio(ArchiveSubaccountQuery::new(sub)),
       ArchiveQuery::IsolatedSubaccounts(ArchiveSubaccountQuery::new(sub)),
@@ -3244,76 +3247,77 @@ mod serde_alloc_tests {
     assert_eq!(ex.filled_amount(), Some(I128X18::from_raw(10)));
     assert_eq!(ex.error(), Some("none"));
 
-    // Rewards models: EpochRewards, RewardsSummary, PointsLeaderboardEntry, XStockMetadata, RewardsResponse.
-    let rr: RewardsResponse<RewardsSummary> = serde_json::from_str(&format!(
-      r#"{{
-        "data":{{
-          "address":"{ADDR_HEX}",
-          "total_points":"100.5",
-          "rank":3,
-          "epochs":[{{
+    // Rewards models: RewardsSummary, PointsLeaderboardResponse, XStockMetadata, RewardsResponse.
+    let rr: RewardsResponse<RewardsSummary> = serde_json::from_str(
+      r#"{
+        "data":{
+          "points_per_epoch":[{
             "epoch":1,
-            "start_time":1700000000,
-            "end_time":1700086400,
-            "points":"50.25",
-            "trading_volume":"10000",
-            "maker_volume":"6000",
-            "taker_volume":"4000",
-            "nlp_points":"10.0"
-          }}]
-        }}
-      }}"#
-    ))
+            "description":"Private Alpha",
+            "start_time":"1700000000",
+            "end_time":"1700086400",
+            "total_points":"1000000000000000000000",
+            "points":"50000000000000000000",
+            "rank":3,
+            "tier":2
+          }],
+          "all_time_points":{"points":"100000000000000000000","rank":3,"tier":2}
+        }
+      }"#,
+    )
     .unwrap();
     let rr = round_trip(&rr);
     assert_eq!(rr.error(), None);
     let sum = rr.data().unwrap();
-    assert_eq!(sum.address(), EvmAddress::MAINNET_ENDPOINT);
-    assert_eq!(sum.total_points().to_string(), "100.5");
-    assert_eq!(sum.rank(), Some(3));
-    let ep = &sum.epochs()[0];
+    assert_eq!(sum.all_time_points().rank(), 3);
+    assert_eq!(sum.all_time_points().tier(), 2);
+    let ep = &sum.points_per_epoch()[0];
     assert_eq!(ep.epoch(), 1);
+    assert_eq!(ep.description(), "Private Alpha");
     assert_eq!(ep.start_time(), TimestampSec::new(1_700_000_000));
     assert_eq!(ep.end_time(), TimestampSec::new(1_700_086_400));
-    assert_eq!(ep.points().to_string(), "50.25");
-    assert_eq!(ep.trading_volume(), Decimal::from(10_000_u32));
-    assert_eq!(ep.maker_volume(), Decimal::from(6_000_u32));
-    assert_eq!(ep.taker_volume(), Decimal::from(4_000_u32));
-    assert_eq!(ep.nlp_points().unwrap().to_string(), "10.0");
+    assert_eq!(ep.rank(), 3);
+    assert_eq!(ep.tier(), 2);
 
     let rr_err: RewardsResponse<Empty> = serde_json::from_str(r#"{"error":"not found"}"#).unwrap();
     let rr_err = round_trip(&rr_err);
     assert_eq!(rr_err.data(), None);
     assert_eq!(rr_err.error(), Some("not found"));
 
-    let ple: PointsLeaderboardEntry = serde_json::from_str(&format!(
-      r#"{{"rank":1,"address":"{ADDR_HEX}","points":"999","volume":"50000"}}"#
+    let _ = round_trip(&RewardsQuery::Leaderboard(
+      PointsLeaderboardQuery::new(1)
+        .with_rank_type(LeaderboardRankType::Roi)
+        .with_start(0)
+        .with_limit(10)
+        .with_order(LeaderboardSortOrder::Desc),
+    ));
+
+    let lb: PointsLeaderboardResponse = serde_json::from_str(&format!(
+      r#"{{"positions":[{{"subaccount":"{SUB_HEX}","contest_id":1,"account_value":"12345.67","update_time":"1700000000","tracks":{{"roi":{{"value":"0.42","rank":"1","qualification_status":"qualified"}}}},"social_accounts":[{{"provider":"twitter","provider_user_id":"42","username":"alice","display_name":"Alice","profile_image_url":"https://example.com/a.png"}}]}}]}}"#
     ))
     .unwrap();
-    let ple = round_trip(&ple);
-    assert_eq!(ple.rank(), 1);
-    assert_eq!(ple.address(), EvmAddress::MAINNET_ENDPOINT);
-    assert_eq!(ple.points(), Decimal::from(999_u32));
-    assert_eq!(ple.volume(), Decimal::from(50_000_u32));
+    let lb = round_trip(&lb);
+    let entry = &lb.positions()[0];
+    assert_eq!(entry.subaccount(), sub);
+    assert_eq!(entry.contest_id(), 1);
+    assert_eq!(entry.account_value().to_string(), "12345.67");
+    let roi = entry.tracks().get(&LeaderboardRankType::Roi).unwrap();
+    assert_eq!(roi.rank(), 1);
+    assert_eq!(roi.qualification_status(), &QualificationStatus::Qualified);
+    assert_eq!(entry.social_accounts().len(), 1);
+    assert_eq!(entry.social_accounts()[0].provider(), "twitter");
 
-    let xs: XStockMetadata = serde_json::from_str(
-      r#"{"product_id":70,"symbol":"NVDA-PERP","underlying_ticker":"NVDA","issuer":"Backed","market_open":true,"next_session_open":"1700100000","next_session_close":"1700120000"}"#,
-    )
+    let xs: XStockMetadata = serde_json::from_str(&format!(
+      r#"{{"marketId":"115","marketType":null,"network":"prod","tokens":[{{"address":"{ADDR_HEX}","symbol":"wQQQx","decimals":18,"isXstock":true}}],"createdAt":"2026-06-19T15:06:46Z"}}"#
+    ))
     .unwrap();
     let xs = round_trip(&xs);
-    assert_eq!(xs.product_id(), ProductId::new(70));
-    assert_eq!(xs.symbol().as_str(), "NVDA-PERP");
-    assert_eq!(xs.underlying_ticker(), "NVDA");
-    assert_eq!(xs.issuer(), "Backed");
-    assert!(xs.market_open());
-    assert_eq!(
-      xs.next_session_open(),
-      Some(TimestampSec::new(1_700_100_000))
-    );
-    assert_eq!(
-      xs.next_session_close(),
-      Some(TimestampSec::new(1_700_120_000))
-    );
+    assert_eq!(xs.market_id(), "115");
+    assert_eq!(xs.market_type(), None);
+    assert_eq!(xs.network(), "prod");
+    assert_eq!(xs.tokens().len(), 1);
+    assert!(xs.tokens()[0].is_xstock());
+    assert_eq!(xs.created_at(), "2026-06-19T15:06:46Z");
 
     // Extra round-trip checks for Nonces and MarketPrice plus ErrorCode usage.
     let _ = round_trip(&Nonces::new(1, nonce));
@@ -3329,50 +3333,35 @@ mod serde_alloc_tests {
     let nonce = OrderNonce::new(1);
     let sig = SignatureHex::from_static(SIG_HEX);
 
-    // Gateway WS v1 & v2 requests + error paths.
-    let cancel_exec = GatewayExecute::CancelOrders(CancelOrdersExecute::new(
-      Cancellation::new(
-        sub,
-        ThinVec::from_slice(&[pid]),
-        ThinVec::from_slice(&[digest]),
-        nonce,
-      ),
-      sig.clone(),
-    ));
-    let _ = round_trip(&WsGatewayRequest::Query(GatewayQuery::Status));
-    let _ = round_trip(&WsGatewayRequest::Execute(Box::new(cancel_exec.clone())));
-
-    let _ = round_trip(&WsV2GatewayRequest::query(1, GatewayQuery::Status));
-    let v2_exec = round_trip(&WsV2GatewayRequest::execute(2, cancel_exec));
-    let v2_exec_json = serde_json::to_string(&v2_exec).unwrap();
-    assert!(v2_exec_json.contains(r#""execute""#));
-
-    // WsV2GatewayRequest error paths: expecting, dup id, dup/conflicting query/execute, missing fields, unknown field.
-    assert!(serde_json::from_str::<WsV2GatewayRequest>("123").is_err());
-    assert!(
-      serde_json::from_str::<WsV2GatewayRequest>(r#"{"id":1,"id":2,"query":{"type":"status"}}"#)
-        .is_err()
-    );
-    assert!(
-      serde_json::from_str::<WsV2GatewayRequest>(
-        r#"{"id":1,"query":{"type":"status"},"query":{"type":"contracts"}}"#
+    // Gateway WS v1 & v2 untagged requests + error paths.
+    let cancel_exec = GatewayExecute::CancelOrders(
+      CancelOrdersExecute::new(
+        Cancellation::new(
+          sub,
+          ThinVec::from_slice(&[pid]),
+          ThinVec::from_slice(&[digest]),
+          nonce,
+        ),
+        sig.clone(),
       )
-      .is_err()
+      .with_id(2),
     );
+    let q_req = round_trip(&WsGatewayRequest::Query(GatewayQuery::Status));
+    assert_eq!(
+      serde_json::to_string(&q_req).unwrap(),
+      r#"{"type":"status"}"#
+    );
+    let e_req = round_trip(&WsGatewayRequest::Execute(Box::new(cancel_exec.clone())));
+    assert_eq!(e_req.correlation_id(), Some(2));
     assert!(
-      serde_json::from_str::<WsV2GatewayRequest>(
-        r#"{"id":1,"query":{"type":"status"},"execute":{"cancel_product_orders":{"tx":{"sender":"0x05ec92d78ed421f3d3ada77ffde167106565974e64656661756c740000000000","productIds":[],"nonce":"1"},"signature":"0x1234"}}}"#
-      )
-      .is_err()
+      serde_json::to_string(&e_req)
+        .unwrap()
+        .contains(r#""cancel_orders""#)
     );
-    assert!(serde_json::from_str::<WsV2GatewayRequest>(r#"{"query":{"type":"status"}}"#).is_err());
-    assert!(serde_json::from_str::<WsV2GatewayRequest>(r#"{"id":1}"#).is_err());
-    let v2_extra =
-      serde_json::from_str::<WsV2GatewayRequest>(r#"{"id":1,"query":{"type":"status"},"extra":1}"#);
-    #[cfg(feature = "strict-serde")]
-    assert!(v2_extra.is_err());
-    #[cfg(not(feature = "strict-serde"))]
-    assert_eq!(v2_extra.unwrap().id(), 1);
+    let _ = round_trip(&WsV2GatewayRequest::query(GatewayQuery::Contracts));
+    let _ = round_trip(&WsV2GatewayRequest::execute(cancel_exec));
+    assert!(serde_json::from_str::<WsGatewayRequest>("123").is_err());
+    assert!(serde_json::from_str::<WsGatewayRequest>(r#"{"unknown":1}"#).is_err());
 
     // WsStreamSpec: ALL 9 variants round-trip + error paths.
     let ps = WsProductStream::new(pid);
@@ -3533,12 +3522,13 @@ mod serde_alloc_tests {
 
     // WsSubscriptionsList & WsAck all serialize/deserialize forms.
     let list_ack: WsAck = serde_json::from_str(
-      r#"{"result":{"subscriptions":[{"type":"best_bid_offer","product_id":2}]},"id":3}"#,
+      r#"{"result":[{"type":"default"},{"type":"best_bid_offer","product_id":2}],"id":3}"#,
     )
     .unwrap();
     let list_ack = round_trip(&list_ack);
     let list_ref: &WsSubscriptionsList = list_ack.result().unwrap();
-    assert_eq!(list_ref.subscriptions().len(), 1);
+    assert_eq!(list_ref.subscriptions().len(), 2);
+    assert!(list_ref.subscriptions()[0].is_default());
     let _ = round_trip(list_ref);
     let _ = round_trip(&WsAck::ok(5));
     let _ = round_trip(&WsAck::err(Some(6), "denied"));
