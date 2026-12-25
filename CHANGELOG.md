@@ -9,6 +9,14 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### Changed
+
+- **Breaking:** Preserve the full HTTP response (status, version, headers, and raw body on decode failure) in `nadocurl::http`:
+  - `SyncHttpClient::execute`, `SyncHttpClient::execute_with_codec`, `AsyncHttpClient::execute`, and `AsyncHttpClient::execute_with_codec` now return `Result<http::Response<Op::Response>, HttpClientError<T::Error>>` (call `.into_body()` for the decoded payload).
+  - `HttpClientError::Decode` now wraps `FailedResponse<DecodeError>` (re-exported at `nadocurl::FailedResponse` and `nadocurl::http::FailedResponse`) via `RawHttpResponse::decode_with`; bare `DecodeError` no longer converts into `HttpClientError`.
+  - `parse_response_headers` now takes `&http::HeaderMap` instead of `&RawHttpResponse`, allowing callers to parse Nado rate-limit headers from both successful `http::Response` values and failed `FailedResponse` responses.
+  - `send_encoded` is unchanged.
+
 ### Added
 
 - Initialize the three-crate `nadocurl` workspace (`nadocurl-types`, `nadocurl-proto`, `nadocurl`) and CI workflows.
