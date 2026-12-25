@@ -3,16 +3,17 @@
 use nadocurl_types::{
   SequencerStatus, Utf8Bytes,
   gateway::query::{
-    AllProducts, Contracts, DynamicFeeQuote, DynamicFeeQuoteQuery, EdgeAllProducts, FeeRates,
-    FeeRatesQuery, GatewayQuery, HealthGroups, Insurance, IsolatedPositions,
-    IsolatedPositionsQuery, LinkedSigner, LinkedSignerQuery, MarketLiquidityQuery, MarketPrice,
-    MarketPriceQuery, MarketPrices, MarketPricesQuery, MaxNlpAmount, MaxNlpQuery, MaxOrderSize,
-    MaxOrderSizeQuery, MaxWithdrawable, MaxWithdrawableQuery, NlpLockedBalances,
-    NlpLockedBalancesQuery, NlpPoolInfo, Nonces, NoncesQuery, OpenOrder, OrderBook, OrderQuery,
-    OrderSigners, OrderSignersQuery, OrdersQuery, SubaccountInfo, SubaccountInfoQuery,
-    SubaccountOrders, SymbolsData, SymbolsQuery,
+    AllProducts, Contracts, DynamicFeeQuote, DynamicFeeQuoteKind, DynamicFeeQuoteQuery,
+    EdgeAllProducts, FeeRates, FeeRatesQuery, GatewayQuery, HealthGroups, Insurance,
+    IsolatedPositions, IsolatedPositionsQuery, LinkedSigner, LinkedSignerQuery,
+    MarketLiquidityQuery, MarketPrice, MarketPriceQuery, MarketPrices, MarketPricesQuery,
+    MaxNlpAmount, MaxNlpQuery, MaxOrderSize, MaxOrderSizeQuery, MaxWithdrawable,
+    MaxWithdrawableQuery, NlpLockedBalances, NlpLockedBalancesQuery, NlpPoolInfo, Nonces,
+    NoncesQuery, OpenOrder, OrderBook, OrderQuery, OrderSigners, OrderSignersQuery, OrdersQuery,
+    SubaccountInfo, SubaccountInfoQuery, SubaccountOrders, SymbolsData, SymbolsQuery,
   },
 };
+use serde::Serialize;
 use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec};
 use vitrina::View;
 
@@ -68,16 +69,51 @@ impl<O> EdgeQuery<O> {
   }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum EdgeGatewayQueryWire<'a> {
+  CachedStatus {},
+  CachedContracts {},
+  CachedSymbols(&'a SymbolsQuery),
+  CachedAllProducts {},
+  CachedEdgeAllProducts {},
+  CachedHealthGroups {},
+  CachedNlpPoolInfo {},
+  CachedPrices(&'a MarketPricesQuery),
+}
+
 impl<O: HttpOperation> HttpOperation for EdgeQuery<O> {
   type Response = O::Response;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     let encoded = self.inner.encode(codec)?;
+    if encoded.service() != EndpointService::GatewayV1 || encoded.path_and_query() != "/query" {
+      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+        "EdgeQuery only supports Gateway v1 /query operations",
+      )));
+    }
+    let query: GatewayQuery = codec.decode_slice(encoded.body().as_bytes())?;
+    let edge_wire = match &query {
+      GatewayQuery::Status => EdgeGatewayQueryWire::CachedStatus {},
+      GatewayQuery::Contracts => EdgeGatewayQueryWire::CachedContracts {},
+      GatewayQuery::Symbols(q) => EdgeGatewayQueryWire::CachedSymbols(q),
+      GatewayQuery::AllProducts => EdgeGatewayQueryWire::CachedAllProducts {},
+      GatewayQuery::EdgeAllProducts => EdgeGatewayQueryWire::CachedEdgeAllProducts {},
+      GatewayQuery::HealthGroups => EdgeGatewayQueryWire::CachedHealthGroups {},
+      GatewayQuery::NlpPoolInfo => EdgeGatewayQueryWire::CachedNlpPoolInfo {},
+      GatewayQuery::MarketPrices(q) => EdgeGatewayQueryWire::CachedPrices(q),
+      _ => {
+        return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+          "Gateway query is not supported on /edge/query",
+        )));
+      }
+    };
+    let bytes = codec.encode_vec(&edge_wire)?;
     Ok(EncodedRequest::new(
       EndpointService::GatewayV1,
-      encoded.method(),
+      HttpMethod::Post,
       Utf8Bytes::from_static("/edge/query"),
-      encoded.body().clone(),
+      EncodedBody::Json(bytes),
       AuthRequirement::Public,
       RateLimitBucket::EdgeIp,
       1,
@@ -334,7 +370,7 @@ impl HttpOperation for GetOrders {
   type Response = SubaccountOrders;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let count = self.query.product_ids().map_or(1, |ids| ids.len().max(1));
+    let count = self.query.product_ids().len().max(1);
     let weight = u32::try_from(count).unwrap_or(u32::MAX).saturating_mul(2);
     encode_gateway_query(&GatewayQuery::Orders(self.query.clone()), weight, codec)
   }
@@ -455,13 +491,51 @@ wrapped_gateway_query_op!(
   response = FeeRates
 );
 
-wrapped_gateway_query_op!(
-  /// Queries dynamic sequencer fee quote for v2 withdrawal/transfer (`type = "dynamic_fee_quote"`, IP weight `2`).
-  GetDynamicFeeQuote(DynamicFeeQuoteQuery),
-  variant = DynamicFeeQuote,
-  weight = 2,
-  response = DynamicFeeQuote
-);
+/// Queries dynamic sequencer fee quote for v2 withdrawal/transfer (`type = "dynamic_fee_quote"`,
+/// IP weight `2`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(view = copy, new(const, attrs(inline)), get(const, attrs(inline)))]
+pub struct GetDynamicFeeQuote {
+  /// Typed Gateway v1 dynamic fee quote parameters.
+  query: DynamicFeeQuoteQuery,
+}
+
+impl From<DynamicFeeQuoteQuery> for GetDynamicFeeQuote {
+  #[inline]
+  fn from(query: DynamicFeeQuoteQuery) -> Self {
+    Self { query }
+  }
+}
+
+impl HttpOperation for GetDynamicFeeQuote {
+  type Response = DynamicFeeQuote;
+
+  fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
+    match self.query.kind() {
+      DynamicFeeQuoteKind::Withdrawal if self.query.product_id().is_none() => {
+        return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+          "dynamic_fee_quote withdrawal requires product_id",
+        )));
+      }
+      DynamicFeeQuoteKind::TransferQuote if self.query.recipient().is_none() => {
+        return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+          "dynamic_fee_quote transfer_quote requires recipient",
+        )));
+      }
+      _ => {}
+    }
+    encode_gateway_query(&GatewayQuery::DynamicFeeQuote(self.query), 2, codec)
+  }
+
+  fn decode<C: JsonCodec>(
+    &self,
+    status: u16,
+    body: &[u8],
+    codec: &C,
+  ) -> Result<Self::Response, DecodeError> {
+    decode_gateway_response(status, body, codec)
+  }
+}
 
 unit_gateway_query_op!(
   /// Queries correlated spot/perp health offset pairs (`type = "health_groups"`, IP weight `2`).

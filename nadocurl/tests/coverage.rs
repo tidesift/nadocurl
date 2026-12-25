@@ -760,8 +760,8 @@ fn gateway_ws_sync_and_async_complete_coverage() {
   let mut sync_gw = SyncGatewayWsClient::connect(&sync_conn, &v2_no_ping).unwrap();
   assert_eq!(sync_gw.endpoints().environment(), Environment::Mainnet);
   assert_eq!(sync_gw.next_timeout_delay(), None);
-  assert_eq!(sync_gw.send_query(GatewayQuery::Status).unwrap(), Some(1));
-  assert_eq!(sync_gw.send_execute(sample_execute()).unwrap(), Some(2));
+  assert_eq!(sync_gw.send_query(GatewayQuery::Status).unwrap(), None);
+  assert_eq!(sync_gw.send_execute(sample_execute()).unwrap(), None);
   assert_eq!(sync_gw.session().in_flight_count(), 2);
 
   assert!(
@@ -832,11 +832,11 @@ fn gateway_ws_sync_and_async_complete_coverage() {
   assert!(async_gw.next_timeout_delay().is_some());
   assert_eq!(
     block_on(async_gw.send_query(GatewayQuery::Status)).unwrap(),
-    Some(1)
+    None
   );
   assert_eq!(
     block_on(async_gw.send_execute(sample_execute())).unwrap(),
-    Some(2)
+    None
   );
   assert_eq!(async_gw.session().in_flight_count(), 2);
   block_on(async_gw.tick_timeout()).unwrap();

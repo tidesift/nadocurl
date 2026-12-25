@@ -1214,7 +1214,7 @@ mod serde_tests {
       Utf8Bytes,
       archive::{
         ArchiveProductQuery, ArchiveProductsQuery, ArchiveSnapshotsQuery, ArchiveSubaccountQuery,
-        CandlesticksQuery, EventsQuery, HistoricalOrdersQuery, MatchesQuery,
+        CandlesticksQuery, EventsQuery, HistoricalOrdersQuery, MarketSnapshotsQuery, MatchesQuery,
       },
       gateway::{
         execute::{
@@ -1234,6 +1234,7 @@ mod serde_tests {
           SymbolsQuery,
         },
       },
+      rewards::{LeaderboardRankType, PointsLeaderboardQuery},
       trigger::{
         DependencyUpdate, ListTriggerOrdersQuery, ListTriggerOrdersTx, ListTwapExecutionsQuery,
         PlaceTriggerOrderExecute, TimeTriggerCriteria, TriggerCriteria, UpdateDependencyExecute,
@@ -1588,12 +1589,12 @@ mod serde_tests {
       orders_none
         .decode(
           200,
-          format!(r#"{{"status":"success","data":{{"sender":"{SUB_HEX}","orders":[]}}}}"#)
+          format!(r#"{{"status":"success","data":{{"sender":"{SUB_HEX}","product_orders":[]}}}}"#)
             .as_bytes(),
           &codec,
         )
         .unwrap()
-        .orders()
+        .product_orders()
         .is_empty()
     );
 
@@ -1722,11 +1723,13 @@ mod serde_tests {
       nlb_op
         .decode(
           200,
-          br#"{"status":"success","data":{"balance_locked":"0","balance_unlocked":"0","locked_balances":[]}}"#,
+          br#"{"status":"success","data":{"balance_locked":{"product_id":11,"balance":{"amount":"0"}},"balance_unlocked":{"product_id":11,"balance":{"amount":"0"}},"locked_balances":[]}}"#,
           &codec,
         )
         .unwrap()
-        .balance_locked(),
+        .balance_locked()
+        .balance()
+        .amount(),
       I128X18::ZERO
     );
 
@@ -1745,18 +1748,18 @@ mod serde_tests {
       None
     );
 
-    let dfq_op = GetDynamicFeeQuote::from(DynamicFeeQuoteQuery::new(ProductId::QUOTE));
-    assert_eq!(dfq_op.query().product_id(), ProductId::QUOTE);
+    let dfq_op = GetDynamicFeeQuote::from(DynamicFeeQuoteQuery::withdrawal(sub, ProductId::QUOTE));
+    assert_eq!(dfq_op.query().product_id(), Some(ProductId::QUOTE));
     assert_eq!(dfq_op.encode(&codec).unwrap().weight(), 2);
     assert_eq!(
       dfq_op
         .decode(
           200,
-          br#"{"status":"success","data":{"product_id":0,"fee_x18":"1","expiration":"100"}}"#,
+          br#"{"status":"success","data":{"required_fee_x18":"1","fee_cap_x18":"2","pressure_x18":"3"}}"#,
           &codec,
         )
         .unwrap()
-        .fee_x18()
+        .required_fee_x18()
         .raw(),
       1
     );
@@ -2355,7 +2358,7 @@ mod serde_tests {
     assert_eq!(frs_op.encode(&codec).unwrap().weight(), 1);
     assert!(
       frs_op
-        .decode(200, br#"{"funding_rates":{}}"#, &codec)
+        .decode(200, b"{}", &codec)
         .unwrap()
         .funding_rates()
         .is_empty()
@@ -2373,7 +2376,13 @@ mod serde_tests {
       op_op.encode(&codec).unwrap().bucket(),
       RateLimitBucket::EdgeIp
     );
-    assert!(op_op.decode(200, b"[]", &codec).unwrap().is_empty());
+    assert!(
+      op_op
+        .decode(200, br#"{"prices":[]}"#, &codec)
+        .unwrap()
+        .prices()
+        .is_empty()
+    );
     assert!(
       GetArchiveOraclePrices::new(ArchiveProductsQuery::new(ThinVec::empty()))
         .encode(&codec)
@@ -2386,7 +2395,13 @@ mod serde_tests {
       pp_op.encode(&codec).unwrap().bucket(),
       RateLimitBucket::EdgeIp
     );
-    assert!(pp_op.decode(200, b"[]", &codec).unwrap().is_empty());
+    assert!(
+      pp_op
+        .decode(200, b"{}", &codec)
+        .unwrap()
+        .perp_prices()
+        .is_empty()
+    );
     assert!(
       GetArchivePerpPrices::new(ArchiveProductsQuery::new(ThinVec::empty()))
         .encode(&codec)
@@ -2394,10 +2409,17 @@ mod serde_tests {
     );
 
     // 10-15: MarketSnapshots, NlpSnapshots, Portfolio, IsolatedSubaccounts, QuotePrice, SequencerBacklog.
-    let ms_op = GetArchiveMarketSnapshots::from(ArchiveSnapshotsQuery::new(3_600));
-    assert_eq!(ms_op.query().granularity(), 3_600);
+    let ms_op =
+      GetArchiveMarketSnapshots::from(MarketSnapshotsQuery::new(ArchiveSnapshotsQuery::new(3_600)));
+    assert_eq!(ms_op.query().interval().granularity(), 3_600);
     assert_eq!(ms_op.encode(&codec).unwrap().weight(), 2);
-    assert!(ms_op.decode(200, b"[]", &codec).unwrap().is_empty());
+    assert!(
+      ms_op
+        .decode(200, br#"{"snapshots":[]}"#, &codec)
+        .unwrap()
+        .snapshots()
+        .is_empty()
+    );
 
     let nlp_op = GetArchiveNlpSnapshots::from(ArchiveSnapshotsQuery::new(3_600));
     assert_eq!(nlp_op.query().granularity(), 3_600);
@@ -2417,26 +2439,25 @@ mod serde_tests {
 
     let port_op = GetArchivePortfolio::from(ArchiveSubaccountQuery::new(sub));
     assert_eq!(port_op.query().subaccount(), sub);
-    assert_eq!(port_op.encode(&codec).unwrap().weight(), 2);
-    assert_eq!(
+    assert_eq!(port_op.encode(&codec).unwrap().weight(), 5);
+    assert!(
       port_op
-        .decode(
-          200,
-          format!(
-            r#"{{"subaccount":"{SUB_HEX}","total_equity_x18":"1","unrealized_pnl_x18":"0","realized_pnl_x18":"0","cumulative_volume_x18":"0","cumulative_fees_x18":"0","timestamp":"100"}}"#
-          )
-          .as_bytes(),
-          &codec,
-        )
+        .decode(200, b"[]", &codec)
         .unwrap()
-        .subaccount(),
-      sub
+        .periods()
+        .is_empty()
     );
 
     let iso_op = GetArchiveIsolatedSubaccounts::from(ArchiveSubaccountQuery::new(sub));
     assert_eq!(iso_op.query().subaccount(), sub);
     assert_eq!(iso_op.encode(&codec).unwrap().weight(), 2);
-    assert!(iso_op.decode(200, b"[]", &codec).unwrap().is_empty());
+    assert!(
+      iso_op
+        .decode(200, br#"{"isolated_subaccounts":[]}"#, &codec)
+        .unwrap()
+        .isolated_subaccounts()
+        .is_empty()
+    );
 
     assert_eq!(
       GetArchiveQuotePrice::new().encode(&codec).unwrap().bucket(),
@@ -2832,24 +2853,20 @@ mod serde_tests {
     // Rewards v1 ops (all 3 + validation error + decode).
     let rs = GetRewardsSummary::new(addr);
     assert_eq!(rs.address(), addr);
-    let lb_min = GetPointsLeaderboard::default();
-    assert_eq!(
-      (lb_min.epoch(), lb_min.limit(), lb_min.offset()),
-      (None, None, None)
+    let lb_min = GetPointsLeaderboard::from(
+      PointsLeaderboardQuery::new(1).with_rank_type(LeaderboardRankType::Roi),
     );
-    assert_eq!(
-      lb_min.encode(&codec).unwrap().path_and_query(),
-      "/leaderboard"
-    );
+    assert_eq!(lb_min.query().contest_id(), 1);
+    assert_eq!(lb_min.encode(&codec).unwrap().method(), HttpMethod::Post);
     assert!(
       lb_min
-        .decode(200, br#"{"data":[]}"#, &codec)
+        .decode(200, br#"{"positions":[]}"#, &codec)
         .unwrap()
+        .positions()
         .is_empty()
     );
     assert!(
-      GetPointsLeaderboard::new()
-        .with_limit(0)
+      GetPointsLeaderboard::new(PointsLeaderboardQuery::new(1).with_limit(0))
         .encode(&codec)
         .is_err()
     );
@@ -2858,11 +2875,11 @@ mod serde_tests {
         .encode(&codec)
         .unwrap()
         .path_and_query(),
-      "/xstocks"
+      "/xstocks/markets"
     );
     assert!(
       GetXStocksMetadata
-        .decode(200, br#"{"data":[]}"#, &codec)
+        .decode(200, b"[]", &codec)
         .unwrap()
         .is_empty()
     );
@@ -3259,7 +3276,7 @@ mod serde_tests {
     gw1.on_disconnected();
     assert!(!gw1.is_connected());
 
-    // V2: send_execute, codec errors, decode with id=None, disconnect.
+    // V2: send_execute with embedded id, codec errors, decode with id=None, disconnect.
     let mut gw2 = WsGatewaySession::new(WsGatewayConfig::new());
     gw2.on_connected(0);
     assert!(
@@ -3275,14 +3292,24 @@ mod serde_tests {
         .is_encode()
     );
     assert_eq!(gw2.in_flight_count(), 0);
-    let id = gw2.send_execute(cancel_exec, &codec).unwrap().unwrap();
-    // IDs 1 and 2 were allocated by the two failed `send_query` attempts above.
-    assert_eq!(id, 3);
+    let cancel_exec_id = GatewayExecute::CancelProductOrders(
+      CancelProductOrdersExecute::new(
+        CancellationProducts::new(sub, ThinVec::empty(), OrderNonce::new(1)),
+        SignatureHex::from_static(VALID_SIG),
+      )
+      .with_id(77),
+    );
+    let id = gw2.send_execute(cancel_exec_id, &codec).unwrap().unwrap();
+    assert_eq!(id, 77);
     assert!(gw2.poll_outbound().unwrap().is_send_text());
     let _ = gw2
       .decode_response::<Empty, _>(10, r#"{"status":"success"}"#, &codec)
       .unwrap();
     assert_eq!(gw2.in_flight_count(), 1);
+    let _ = gw2
+      .decode_response::<Empty, _>(15, r#"{"status":"success","id":77}"#, &codec)
+      .unwrap();
+    assert_eq!(gw2.in_flight_count(), 0);
     gw2.on_disconnected();
     assert_eq!(gw2.in_flight_count(), 0);
     gw2.on_tick(20);

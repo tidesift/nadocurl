@@ -1,13 +1,14 @@
 //! Transport-blind Nado Archive (Indexer) v1 operations (`POST /archive/v1`).
 
 use nadocurl_types::{
-  Empty, ThinVec, Utf8Bytes,
+  Empty, Utf8Bytes,
   archive::{
     ArchiveProductQuery, ArchiveProductsQuery, ArchiveQuery, ArchiveSnapshotsQuery,
     ArchiveSubaccountQuery, CandlesticksQuery, CandlesticksResponse, EventsQuery, EventsResponse,
     FundingRate, FundingRateHistory, HistoricalOrdersQuery, HistoricalOrdersResponse,
-    IsolatedSubaccountInfo, MarketSnapshot, MatchesQuery, MatchesResponse, NlpSnapshotsResponse,
-    OraclePrice, PerpPrice, PortfolioSummary, QuotePrice, SequencerBacklog,
+    IsolatedSubaccountsResponse, MarketSnapshotsQuery, MarketSnapshotsResponse, MatchesQuery,
+    MatchesResponse, NlpSnapshotsResponse, OraclePricesResponse, PerpPricesResponse,
+    PortfolioResponse, QuotePrice, SequencerBacklog,
   },
 };
 use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec};
@@ -331,7 +332,7 @@ impl From<ArchiveProductsQuery> for GetArchiveOraclePrices {
 }
 
 impl HttpOperation for GetArchiveOraclePrices {
-  type Response = ThinVec<OraclePrice>;
+  type Response = OraclePricesResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     if self.query.product_ids().is_empty() {
@@ -373,7 +374,7 @@ impl From<ArchiveProductsQuery> for GetArchivePerpPrices {
 }
 
 impl HttpOperation for GetArchivePerpPrices {
-  type Response = ThinVec<PerpPrice>;
+  type Response = PerpPricesResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     if self.query.product_ids().is_empty() {
@@ -400,31 +401,31 @@ impl HttpOperation for GetArchivePerpPrices {
 }
 
 /// Fetches historical exchange-wide market snapshots (`market_snapshots`).
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(view = copy, new(const, attrs(inline)), get(const, attrs(inline)))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct GetArchiveMarketSnapshots {
-  /// Snapshot interval and window bounds.
-  query: ArchiveSnapshotsQuery,
+  /// Snapshot interval and optional product filter.
+  query: MarketSnapshotsQuery,
 }
 
-impl From<ArchiveSnapshotsQuery> for GetArchiveMarketSnapshots {
+impl From<MarketSnapshotsQuery> for GetArchiveMarketSnapshots {
   #[inline]
-  fn from(query: ArchiveSnapshotsQuery) -> Self {
+  fn from(query: MarketSnapshotsQuery) -> Self {
     Self { query }
   }
 }
 
 impl HttpOperation for GetArchiveMarketSnapshots {
-  type Response = ThinVec<MarketSnapshot>;
+  type Response = MarketSnapshotsResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
-    if self.query.granularity() == 0 {
+    if self.query.interval().granularity() == 0 {
       return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
         "market_snapshots granularity must be greater than zero",
       )));
     }
     encode_archive_query(
-      &ArchiveQuery::MarketSnapshots(self.query),
+      &ArchiveQuery::MarketSnapshots(self.query.clone()),
       RateLimitBucket::StandardIp,
       2,
       codec,
@@ -499,13 +500,13 @@ impl From<ArchiveSubaccountQuery> for GetArchivePortfolio {
 }
 
 impl HttpOperation for GetArchivePortfolio {
-  type Response = PortfolioSummary;
+  type Response = PortfolioResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     encode_archive_query(
       &ArchiveQuery::Portfolio(self.query),
       RateLimitBucket::StandardIp,
-      2,
+      5,
       codec,
     )
   }
@@ -536,7 +537,7 @@ impl From<ArchiveSubaccountQuery> for GetArchiveIsolatedSubaccounts {
 }
 
 impl HttpOperation for GetArchiveIsolatedSubaccounts {
-  type Response = ThinVec<IsolatedSubaccountInfo>;
+  type Response = IsolatedSubaccountsResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     encode_archive_query(
