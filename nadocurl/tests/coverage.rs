@@ -12,8 +12,8 @@ use std::{collections::VecDeque, sync::Mutex};
 #[cfg(any(feature = "ureq", feature = "reqwest"))]
 use nadocurl::transport::HttpClientOptions;
 use nadocurl::{
-  AsyncGatewayWsClient, AsyncHttpClient, AsyncWsClient, HttpClientError, SyncGatewayWsClient,
-  SyncHttpClient, SyncWsClient, WsClientError, WsClientOptions,
+  AsyncGatewayWsClient, AsyncHttpClient, AsyncWsClient, FailedResponse, HttpClientError,
+  SyncGatewayWsClient, SyncHttpClient, SyncWsClient, WsClientError, WsClientOptions,
   http::{build_raw_request, parse_response_headers},
   proto::{
     AuthRequirement, DefaultJsonCodec, EncodedBody, EncodedRequest, EndpointOptions,
@@ -285,12 +285,7 @@ fn http_clients_sync_async_accessors_codecs_headers_and_errors() {
     HeaderName::from_static("retry-after"),
     HeaderValue::from_static("3"),
   );
-  let parsed_hdrs = parse_response_headers(&RawHttpResponse::new(
-    StatusCode::TOO_MANY_REQUESTS,
-    Version::HTTP_11,
-    hdrs,
-    vec![],
-  ));
+  let parsed_hdrs = parse_response_headers(&hdrs);
   assert_eq!(parsed_hdrs.retry_after(), Some(Duration::from_secs(3)));
 
   let contracts_json = br#"{"status":"success","request_type":"query_contracts","data":{"chain_id":"57073","endpoint_addr":"0x05ec92d78ed421f3d3ada77ffde167106565974e"}}"#;
@@ -315,15 +310,27 @@ fn http_clients_sync_async_accessors_codecs_headers_and_errors() {
   assert_eq!(sync_client.endpoints().tier(), EndpointTier::Legacy);
   let _ = sync_client.transport_mut();
 
-  let contracts = sync_client
+  let contracts_resp = sync_client
     .execute_with_codec(&GetContracts, &DefaultJsonCodec::default())
     .unwrap();
-  assert_eq!(contracts.chain_id(), ChainId::INK_MAINNET);
+  assert_eq!(contracts_resp.status(), StatusCode::OK);
+  assert_eq!(contracts_resp.into_body().chain_id(), ChainId::INK_MAINNET);
   let dec_err = sync_client.execute(&GetContracts).unwrap_err();
   assert!(dec_err.is_decode());
   assert!(!dec_err.to_string().is_empty());
+  match dec_err {
+    HttpClientError::Decode(failed) => {
+      let _: &FailedResponse<_> = &failed;
+      assert_eq!(failed.response().status(), StatusCode::OK);
+      assert_eq!(failed.response().body(), b"not-json");
+    }
+    other => panic!("expected Decode error, got {other:?}"),
+  }
   assert_eq!(
-    sync_client.execute(&EdgeQuery::new(GetStatus)).unwrap(),
+    sync_client
+      .execute(&EdgeQuery::new(GetStatus))
+      .unwrap()
+      .into_body(),
     SequencerStatus::Active
   );
   let inner_sync = sync_client.into_transport();
@@ -341,18 +348,26 @@ fn http_clients_sync_async_accessors_codecs_headers_and_errors() {
   assert_eq!(async_client.endpoints().environment(), Environment::Mainnet);
   let _ = async_client.transport_mut();
 
-  let quote =
+  let quote_resp =
     block_on(async_client.execute_with_codec(&GetArchiveQuotePrice, &DefaultJsonCodec::default()))
       .unwrap();
-  assert_eq!(quote.price_x18(), I128X18::ONE);
+  assert_eq!(quote_resp.status(), StatusCode::OK);
+  assert_eq!(quote_resp.into_body().price_x18(), I128X18::ONE);
   let trans_err: HttpClientError<MockErr> = block_on(async_client.execute(&GetStatus)).unwrap_err();
   assert!(trans_err.is_transport());
   assert!(!trans_err.to_string().is_empty());
-  assert!(
-    block_on(async_client.execute(&GetStatus))
-      .unwrap_err()
-      .is_decode()
-  );
+  let async_dec_err = block_on(async_client.execute(&GetStatus)).unwrap_err();
+  assert!(async_dec_err.is_decode());
+  match async_dec_err {
+    HttpClientError::Decode(failed) => {
+      assert_eq!(
+        failed.response().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+      );
+      assert_eq!(failed.response().body(), b"boom");
+    }
+    other => panic!("expected Decode error, got {other:?}"),
+  }
   let inner_async = async_client.into_transport();
   assert_eq!(inner_async.requests.lock().unwrap().len(), 3);
 
