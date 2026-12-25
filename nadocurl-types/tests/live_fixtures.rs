@@ -195,7 +195,11 @@ fn gateway_orders_nlp_pool_open_orders_locked_balances_signers_and_dynamic_fee_q
             "subaccount_info": {{
               "subaccount": "{NLP_POOL_SUBACCOUNT_HEX}",
               "exists": true,
-              "healths": [],
+              "healths": [
+                {{"assets": "1000000000000000000000", "liabilities": "0", "health": "1000000000000000000000"}},
+                {{"assets": "1000000000000000000000", "liabilities": "0", "health": "1000000000000000000000"}},
+                {{"assets": "1000000000000000000000", "liabilities": "0", "health": "1000000000000000000000"}}
+              ],
               "health_contributions": [],
               "spot_count": 1,
               "perp_count": 0,
