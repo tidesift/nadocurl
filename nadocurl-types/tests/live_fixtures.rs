@@ -188,6 +188,7 @@ fn gateway_orders_nlp_pool_open_orders_locked_balances_signers_and_dynamic_fee_q
                 "appendix": "1",
                 "unfilled_amount": "10000000000000000",
                 "digest": "{TEST_DIGEST_HEX}",
+                "placed_at": "1798213250",
                 "id": 42
               }}
             ],
