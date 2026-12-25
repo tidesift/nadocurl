@@ -9,6 +9,13 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### Fixed
+
+- Align `nadocurl-types`, `nadocurl-proto`, and `nadocurl` wire models, routes, and transport defaults with live Nado Ink Mainnet and Ink Sepolia Testnet endpoints under `strict-serde`:
+  - `nadocurl-types`: add `TradingStatus::{SoftReduceOnly, NotTradable}`, `ProductType::Perp` alias `"perpetual"`, `WsStreamType::Default` / `WsStreamSpec::Default`, transparent `WsSubscriptionsList`, untagged `WsGatewayRequest` / `WsV2GatewayRequest` (with `CancelOrdersExecute` / `CancelProductOrdersExecute` `id`), nested `SubaccountOrders::product_orders`, `NlpPool::open_orders`, `OpenOrder::id`, `SpotBalanceAmount::last_cumulative_funding_x18`, `SpotBalance`-typed `NlpLockedBalances`, address-list `OrderSigners`, `DynamicFeeQuoteKind` / `DynamicFeeQuote`, numeric-or-string `Decimal` deserialization for V2 REST (`V2Asset`, `V2OrderBook`, `V2Ticker`, `V2Trade` Unix-second timestamps, and `V2Contract` open-interest/funding-interval fields), live Archive v1 schemas (`ArchiveBalance`, `ArchiveBalancePair`, `ArchiveProduct`, `IndexedTxPayload`, `EventsLimit`, `OraclePricesResponse`, `PerpPricesResponse`, `MarketSnapshotsQuery`, `MarketSnapshotsResponse`, `IsolatedSubaccountsResponse`, `PortfolioResponse`, `SequencerBacklog` `backlog` tag and throughput fields, `NlpSnapshot` mint/burn quote totals, and extra fields on `MatchEvent`, `HistoricalOrder`, `SubaccountEvent`, `FundingRate`, and `MarketSnapshot`), and live Rewards v1 schemas (`RewardsQuery`, `RewardsSummary`, `PointsLeaderboardResponse`, and `XStockMetadata`).
+  - `nadocurl-proto`: route `GetV2Tickers`, `GetV2Contracts`, and `GetV2Trades` to `EndpointService::ArchiveV2`, rewrite `EdgeQuery` payloads to Nado's `cached_*` query variants on `/edge/query`, switch `GetRewardsSummary` and `GetPointsLeaderboard` to `POST /rewards/v1` and `GetXStocksMetadata` to `GET /rewards/v1/xstocks/markets`, fix Legacy/DirectTokyo `RewardsV1` base URLs, and align `WsGatewaySession` v2 with untagged JSON frames and embedded execute correlation IDs.
+  - `nadocurl`: attach `Accept-Encoding: deflate` by default in `ReqwestHttpClient` constructors when callers do not configure `Accept-Encoding`, satisfying Nado's WAF requirement without requiring response decompression.
+
 ### Changed
 
 - **Breaking:** Preserve the full HTTP response (status, version, headers, and raw body on decode failure) in `nadocurl::http`:
@@ -19,6 +26,7 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Added
 
+- Add zero-secret live public wire verification (`nadocurl/tests/live_wire.rs`, `.github/workflows/live-public.yml`) under `strict-serde` across sync (`ureq`), async (`reqwest`), and sync/async WebSockets (`tungstenite`, `tokio-tungstenite`) on Nado Ink Mainnet and Ink Sepolia Testnet, paired with an offline exhaustive `HttpOperation` coverage guard (`nadocurl/tests/live_coverage_guard.rs`) and sanitized offline wire regression fixtures (`nadocurl-types/tests/live_fixtures.rs`).
 - Initialize the three-crate `nadocurl` workspace (`nadocurl-types`, `nadocurl-proto`, `nadocurl`) and CI workflows.
 - Implement Layer 0 `nadocurl-types` (`no_std` core + independent `alloc` and `std` tiers, `#![forbid(unsafe_code)]`, native `packvec` `ThinVec<T>` & `Utf8Bytes`, `vitrina::View`, lossless `Decimal` + `I128X18`/`U128X18` fixed-point types, `serde`, and `strict-serde`) covering 32-byte subaccounts, 128-bit bit-packed `OrderAppendix` with Builder Fee attribution, 64-bit `OrderNonce`, Gateway v1/v2, Archive, Trigger, Rewards, and WebSocket v1/v2 & Subscriptions models with offline unit tests.
 - Implement Layer 1A `nadocurl-proto` on `tidecurl-utils` (`no_std` core + independent `alloc`/`std` tiers, `#![forbid(unsafe_code)]`) providing multi-tier Ink Mainnet/Sepolia endpoint validation, dual-window IP/Edge/Wallet rate-limit tracking, zero-crypto EIP-712 per-product/endpoint signing seams, transport-blind Gateway v1/v2, Archive v1, Trigger v1, and Rewards v1 `HttpOperation`s, deterministic `L2BookState`, and Subscriptions/Gateway WebSocket session state machines with mandatory RFC 7692 `permessage-deflate` enforcement.
