@@ -453,6 +453,7 @@ mod serde_tests {
     TwapAppendixParams,
     archive::{
       ArchiveProductQuery, ArchiveProductsQuery, ArchiveSnapshotsQuery, CandlesticksQuery,
+      MarketSnapshotsQuery,
     },
     gateway::{
       execute::{
@@ -464,6 +465,7 @@ mod serde_tests {
         SubaccountInfoQuery,
       },
     },
+    rewards::{LeaderboardRankType, LeaderboardSortOrder, PointsLeaderboardQuery},
     trigger::{
       ListTriggerOrdersQuery, ListTriggerOrdersTx, ListTwapExecutionsQuery,
       PlaceTriggerOrderExecute, TimeTriggerCriteria, TriggerCriteria,
@@ -519,11 +521,12 @@ mod serde_tests {
     assert_eq!(contracts.chain_id(), ChainId::INK_MAINNET);
     assert_eq!(contracts.endpoint_addr(), EvmAddress::MAINNET_ENDPOINT);
 
-    // Edge wrapper switches to /edge/query, EdgeIp bucket, and weight 1.
+    // Edge wrapper switches to /edge/query, cached_* tag, EdgeIp bucket, and weight 1.
     let edge_req = EdgeQuery::new(GetStatus).encode(&codec).unwrap();
     assert_eq!(edge_req.path_and_query(), "/edge/query");
     assert_eq!(edge_req.bucket(), RateLimitBucket::EdgeIp);
     assert_eq!(edge_req.weight(), 1);
+    assert_eq!(edge_req.body().as_bytes(), br#"{"type":"cached_status"}"#);
     let status = EdgeQuery::new(GetStatus)
       .decode(200, br#"{"status":"success","data":"active"}"#, &codec)
       .unwrap();
@@ -751,7 +754,7 @@ mod serde_tests {
       br#"{"quote_price":{}}"#
     );
     assert!(
-      GetArchiveMarketSnapshots::new(ArchiveSnapshotsQuery::new(0))
+      GetArchiveMarketSnapshots::new(MarketSnapshotsQuery::new(ArchiveSnapshotsQuery::new(0)))
         .encode(&codec)
         .is_err()
     );
@@ -813,34 +816,40 @@ mod serde_tests {
         .contains(r#""type":"list_twap_executions""#)
     );
 
-    // Rewards v1 GET operations.
+    // Rewards v1 POST & GET operations.
     let rewards_op = GetRewardsSummary::new(EvmAddress::MAINNET_ENDPOINT);
-    assert_eq!(
-      rewards_op.encode(&codec).unwrap().path_and_query(),
-      "/summary?address=0x05ec92d78ed421f3d3ada77ffde167106565974e"
+    let rewards_req = rewards_op.encode(&codec).unwrap();
+    assert_eq!(rewards_req.method(), HttpMethod::Post);
+    assert_eq!(rewards_req.path_and_query(), "");
+    assert!(
+      core::str::from_utf8(rewards_req.body().as_bytes())
+        .unwrap()
+        .contains(r#""nado_points""#)
     );
     let summary = rewards_op
       .decode(
         200,
-        br#"{"data":{"address":"0x05ec92d78ed421f3d3ada77ffde167106565974e","total_points":"12345.67","rank":7,"epochs":[]}}"#,
+        br#"{"points_per_epoch":[],"all_time_points":{"points":"1000000000000000000","rank":7,"tier":2}}"#,
         &codec,
       )
       .unwrap();
-    assert_eq!(summary.rank(), Some(7));
+    assert_eq!(summary.all_time_points().rank(), 7);
 
-    let lb_req = GetPointsLeaderboard::new()
-      .with_epoch(3)
-      .with_limit(25)
-      .with_offset(50)
-      .encode(&codec)
-      .unwrap();
-    assert_eq!(
-      lb_req.path_and_query(),
-      "/leaderboard?epoch=3&limit=25&offset=50"
-    );
+    let lb_req = GetPointsLeaderboard::new(
+      PointsLeaderboardQuery::new(1)
+        .with_rank_type(LeaderboardRankType::Roi)
+        .with_limit(25)
+        .with_start(50)
+        .with_order(LeaderboardSortOrder::Desc),
+    )
+    .encode(&codec)
+    .unwrap();
+    assert_eq!(lb_req.method(), HttpMethod::Post);
+    assert_eq!(lb_req.path_and_query(), "");
+    assert_eq!(lb_req.weight(), 10);
     assert_eq!(
       GetXStocksMetadata.encode(&codec).unwrap().path_and_query(),
-      "/xstocks"
+      "/xstocks/markets"
     );
     assert_eq!(
       OrderAppendix::builder()
@@ -1036,24 +1045,19 @@ mod serde_tests {
 
     let mut gw_v2 = WsGatewaySession::new(WsGatewayConfig::new());
     gw_v2.on_connected(0);
-    let id1 = gw_v2
-      .send_query(GatewayQuery::Status, &codec)
-      .unwrap()
-      .unwrap();
-    let id2 = gw_v2
-      .send_query(GatewayQuery::Contracts, &codec)
-      .unwrap()
-      .unwrap();
-    assert_eq!((id1, id2), (1, 2));
+    assert_eq!(
+      gw_v2.send_query(GatewayQuery::Status, &codec).unwrap(),
+      None
+    );
+    assert_eq!(
+      gw_v2.send_query(GatewayQuery::Contracts, &codec).unwrap(),
+      None
+    );
     assert_eq!(gw_v2.in_flight_count(), 2);
     let resp_v2 = gw_v2
-      .decode_response::<SequencerStatus, _>(
-        100,
-        r#"{"status":"success","data":"active","id":1}"#,
-        &codec,
-      )
+      .decode_response::<SequencerStatus, _>(100, r#"{"status":"success","data":"active"}"#, &codec)
       .unwrap();
-    assert_eq!(resp_v2.id(), Some(1));
+    assert_eq!(resp_v2.into_data().unwrap(), SequencerStatus::Active);
     assert_eq!(gw_v2.in_flight_count(), 1);
 
     // Ensure GatewayExecute variant compiles in send_execute signature.

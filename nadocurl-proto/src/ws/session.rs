@@ -15,7 +15,7 @@ use nadocurl_types::{
   ws::{
     StreamAuthenticationTx, WsAck, WsAuthRequest, WsEvent, WsGatewayRequest,
     WsListSubscriptionsRequest, WsMessage, WsStreamSpec, WsSubscribeRequest, WsSubscriptionCommand,
-    WsUnsubscribeRequest, WsV2GatewayRequest,
+    WsUnsubscribeRequest,
   },
 };
 use tidecurl_utils::{
@@ -524,9 +524,9 @@ pub struct WsGatewaySession {
   config: WsGatewayConfig,
   connected: bool,
   heartbeat: HeartbeatTracker,
-  next_id: u64,
   v1_in_flight: bool,
   v2_in_flight: BTreeSet<u64>,
+  v2_uncorrelated_in_flight: usize,
   outbound: VecDeque<WsOutbound>,
 }
 
@@ -538,9 +538,9 @@ impl WsGatewaySession {
       config,
       connected: false,
       heartbeat: HeartbeatTracker::new(config.heartbeat(), 0),
-      next_id: 1,
       v1_in_flight: false,
       v2_in_flight: BTreeSet::new(),
+      v2_uncorrelated_in_flight: 0,
       outbound: VecDeque::new(),
     }
   }
@@ -562,7 +562,10 @@ impl WsGatewaySession {
   pub fn in_flight_count(&self) -> usize {
     match self.config.version() {
       GatewayWsVersion::V1 => usize::from(self.v1_in_flight),
-      GatewayWsVersion::V2 => self.v2_in_flight.len(),
+      GatewayWsVersion::V2 => self
+        .v2_in_flight
+        .len()
+        .saturating_add(self.v2_uncorrelated_in_flight),
     }
   }
 
@@ -578,6 +581,7 @@ impl WsGatewaySession {
     self.heartbeat.reset(now_ms);
     self.v1_in_flight = false;
     self.v2_in_flight.clear();
+    self.v2_uncorrelated_in_flight = 0;
   }
 
   /// Marks the transport disconnected and clears in-flight tracking.
@@ -585,12 +589,7 @@ impl WsGatewaySession {
     self.connected = false;
     self.v1_in_flight = false;
     self.v2_in_flight.clear();
-  }
-
-  fn alloc_id(&mut self) -> u64 {
-    let id = self.next_id;
-    self.next_id = self.next_id.saturating_add(1);
-    id
+    self.v2_uncorrelated_in_flight = 0;
   }
 
   fn enqueue_request<C: JsonCodec>(
@@ -617,23 +616,26 @@ impl WsGatewaySession {
         Ok(None)
       }
       GatewayWsVersion::V2 => {
-        let id = self.alloc_id();
-        let frame = WsV2GatewayRequest::new(id, request);
-        let bytes = codec.encode_vec(&frame).map_err(EncodeError::from)?;
+        let corr_id = request.correlation_id();
+        let bytes = codec.encode_vec(&request).map_err(EncodeError::from)?;
         let text = std::string::String::from_utf8(bytes).map_err(|_| {
           DecodeError::InvalidUtf8(Utf8Bytes::from_static("non-UTF-8 Gateway WS v2 frame"))
         })?;
-        self.v2_in_flight.insert(id);
+        if let Some(id) = corr_id {
+          self.v2_in_flight.insert(id);
+        } else {
+          self.v2_uncorrelated_in_flight = self.v2_uncorrelated_in_flight.saturating_add(1);
+        }
         self
           .outbound
           .push_back(WsOutbound::SendText(utf8_from_string(text)));
-        Ok(Some(id))
+        Ok(corr_id)
       }
     }
   }
 
-  /// Encodes and queues a [`GatewayQuery`] over Gateway Execution WS (`Ok(None)` on v1,
-  /// `Ok(Some(id))` on v2).
+  /// Encodes and queues a [`GatewayQuery`] over Gateway Execution WS (`Ok(None)` on both v1 and
+  /// v2, as Nado Gateway queries do not carry a request `id`).
   pub fn send_query<C: JsonCodec>(
     &mut self,
     query: GatewayQuery,
@@ -643,7 +645,7 @@ impl WsGatewaySession {
   }
 
   /// Encodes and queues a signed [`GatewayExecute`] over Gateway Execution WS (`Ok(None)` on v1,
-  /// `Ok(Some(id))` on v2).
+  /// or `Ok(Some(id))` on v2 when the execute carries an embedded `id`).
   pub fn send_execute<C: JsonCodec>(
     &mut self,
     execute: GatewayExecute,
@@ -673,7 +675,11 @@ impl WsGatewaySession {
       }
       GatewayWsVersion::V2 => {
         if let Some(id) = resp.id() {
-          self.v2_in_flight.remove(&id);
+          if !self.v2_in_flight.remove(&id) {
+            self.v2_uncorrelated_in_flight = self.v2_uncorrelated_in_flight.saturating_sub(1);
+          }
+        } else {
+          self.v2_uncorrelated_in_flight = self.v2_uncorrelated_in_flight.saturating_sub(1);
         }
       }
     }

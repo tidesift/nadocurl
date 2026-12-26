@@ -1050,8 +1050,8 @@ impl<T: SyncWsTransport> SyncGatewayWsClient<T> {
     Ok(sent)
   }
 
-  /// Sends a [`GatewayQuery`] over Gateway Execution WS (`Ok(None)` on v1, `Ok(Some(id))` on v2)
-  /// using the default JSON codec.
+  /// Sends a [`GatewayQuery`] over Gateway Execution WS (`Ok(None)` on both v1 and v2, as Nado
+  /// Gateway queries do not carry a request `id`) using the default JSON codec.
   pub fn send_query(
     &mut self,
     query: GatewayQuery,
@@ -1070,8 +1070,8 @@ impl<T: SyncWsTransport> SyncGatewayWsClient<T> {
     Ok(id)
   }
 
-  /// Sends a signed [`GatewayExecute`] over Gateway Execution WS (`Ok(None)` on v1, `Ok(Some(id))`
-  /// on v2) using the default JSON codec.
+  /// Sends a signed [`GatewayExecute`] over Gateway Execution WS (`Ok(None)` on v1, or
+  /// `Ok(Some(id))` on v2 when the execute carries an embedded `id`) using the default JSON codec.
   pub fn send_execute(
     &mut self,
     execute: GatewayExecute,
@@ -1289,8 +1289,8 @@ impl<T: AsyncWsTransport> AsyncGatewayWsClient<T> {
     Ok(())
   }
 
-  /// Sends a [`GatewayQuery`] over Gateway Execution WS asynchronously (`Ok(None)` on v1,
-  /// `Ok(Some(id))` on v2) using the default JSON codec.
+  /// Sends a [`GatewayQuery`] over Gateway Execution WS asynchronously (`Ok(None)` on both v1 and
+  /// v2, as Nado Gateway queries do not carry a request `id`) using the default JSON codec.
   pub async fn send_query(
     &mut self,
     query: GatewayQuery,
@@ -1313,7 +1313,8 @@ impl<T: AsyncWsTransport> AsyncGatewayWsClient<T> {
   }
 
   /// Sends a signed [`GatewayExecute`] over Gateway Execution WS asynchronously (`Ok(None)` on v1,
-  /// `Ok(Some(id))` on v2) using the default JSON codec.
+  /// or `Ok(Some(id))` on v2 when the execute carries an embedded `id`) using the default JSON
+  /// codec.
   pub async fn send_execute(
     &mut self,
     execute: GatewayExecute,

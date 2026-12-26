@@ -358,9 +358,27 @@ impl UreqHttpClient {
 }
 
 /// Asynchronous Nado HTTP client backed by [`tidecurl_transport::ReqwestTransport`].
+///
+/// Nado's WAF requires `Accept-Encoding` to include `gzip`, `br`, or `deflate` on v1 endpoints.
+/// Because `tidecurl-transport`'s `reqwest` build leaves automatic decompression disabled, the
+/// [`ReqwestHttpClient`] constructors attach `Accept-Encoding: deflate` by default whenever the
+/// caller has not configured `Accept-Encoding` explicitly.
 #[cfg(feature = "reqwest")]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "reqwest"))))]
 pub type ReqwestHttpClient = AsyncHttpClient<ReqwestTransport>;
+
+#[cfg(feature = "reqwest")]
+fn reqwest_options_with_accept_encoding(http: &HttpClientOptions) -> HttpClientOptions {
+  use tidecurl_transport::http_types::{HeaderValue, header::ACCEPT_ENCODING};
+
+  if http.default_headers().contains_key(ACCEPT_ENCODING) {
+    http.clone()
+  } else {
+    http
+      .clone()
+      .with_header(ACCEPT_ENCODING, HeaderValue::from_static("deflate"))
+  }
+}
 
 #[cfg(feature = "reqwest")]
 impl ReqwestHttpClient {
@@ -382,14 +400,17 @@ impl ReqwestHttpClient {
   /// transport settings.
   #[inline]
   pub fn for_environment(environment: Environment) -> Self {
-    Self::official(environment, ReqwestTransport::new())
+    Self::for_environment_and_tier(environment, EndpointTier::Unified)
   }
 
   /// Creates an async `reqwest` client targeting `(environment, tier)` with default transport
   /// settings.
   #[inline]
   pub fn for_environment_and_tier(environment: Environment, tier: EndpointTier) -> Self {
-    Self::official_with_tier(environment, tier, ReqwestTransport::new())
+    let http = reqwest_options_with_accept_encoding(&HttpClientOptions::new());
+    let transport = ReqwestTransport::from_options(&http)
+      .expect("default ReqwestTransport options with Accept-Encoding header must be valid");
+    Self::official_with_tier(environment, tier, transport)
   }
 
   /// Validates both `endpoints` and `http` options and constructs a configured `reqwest` client.
@@ -398,7 +419,8 @@ impl ReqwestHttpClient {
     http: &HttpClientOptions,
   ) -> Result<Self, HttpClientError<core::convert::Infallible>> {
     let endpoints = endpoints.resolve()?;
-    let transport = ReqwestTransport::from_options(http)?;
+    let http = reqwest_options_with_accept_encoding(http);
+    let transport = ReqwestTransport::from_options(&http)?;
     Ok(Self::new(endpoints, transport))
   }
 }

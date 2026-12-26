@@ -435,7 +435,8 @@ mod transport_tests {
     let contracts_body = br#"{"status":"success","request_type":"query_contracts","data":{"chain_id":"57073","endpoint_addr":"0x05ec92d78ed421f3d3ada77ffde167106565974e"}}"#;
     let status_body = br#"{"status":"success","data":"active"}"#;
     let quote_body = br#"{"price_x18":"1000000000000000000"}"#;
-    let rewards_body = br#"{"data":{"address":"0x05ec92d78ed421f3d3ada77ffde167106565974e","total_points":"12345.67","rank":7,"epochs":[]}}"#;
+    let rewards_body =
+      br#"{"points_per_epoch":[],"all_time_points":{"points":"1000000000000000000","rank":7,"tier":2}}"#;
 
     let mock = MockHttp::new(vec![
       Ok(raw_response(200, contracts_body)),
@@ -463,7 +464,7 @@ mod transport_tests {
       .execute(&GetRewardsSummary::new(EvmAddress::MAINNET_ENDPOINT))
       .unwrap()
       .into_body();
-    assert_eq!(rewards.rank(), Some(7));
+    assert_eq!(rewards.all_time_points().rank(), 7);
     assert!(client.execute(&GetStatus).unwrap_err().is_transport());
 
     let reqs = client.transport().take_requests();
@@ -479,10 +480,8 @@ mod transport_tests {
     assert_eq!(reqs[3].url(), "https://api.prod.nado.xyz/gateway/v2/assets");
     assert_eq!(reqs[3].method(), HttpMethod::Get);
     assert!(!reqs[3].headers().contains_key(CONTENT_TYPE));
-    assert_eq!(
-      reqs[4].url(),
-      "https://api.prod.nado.xyz/rewards/v1/summary?address=0x05ec92d78ed421f3d3ada77ffde167106565974e"
-    );
+    assert_eq!(reqs[4].url(), "https://api.prod.nado.xyz/rewards/v1");
+    assert_eq!(reqs[4].method(), HttpMethod::Post);
 
     // Async execute + Trigger execute + encode validation error.
     let sub = Subaccount::default_for(EvmAddress::MAINNET_ENDPOINT);
@@ -1039,7 +1038,7 @@ mod transport_tests {
       .with_gateway_config(WsGatewayConfig::new().with_version(GatewayWsVersion::V2));
     let sync_conn = MockWsConnector::new(vec![
       Some(WsFrame::Text(
-        r#"{"status":"success","data":"active","id":1}"#.to_owned(),
+        r#"{"status":"success","data":"active"}"#.to_owned(),
       )),
       Some(WsFrame::Close),
     ]);
@@ -1049,13 +1048,13 @@ mod transport_tests {
       Some("wss://api.prod.nado.xyz/gateway/ws/v2")
     );
     assert_eq!(sync_conn.seen_extensions.lock().unwrap().as_deref(), None);
-    assert_eq!(sync_gw.send_query(GatewayQuery::Status).unwrap(), Some(1));
+    assert_eq!(sync_gw.send_query(GatewayQuery::Status).unwrap(), None);
     assert_eq!(sync_gw.session().in_flight_count(), 1);
     let resp = sync_gw
       .next_response::<SequencerStatus>(Some(Duration::from_millis(50)))
       .unwrap()
       .unwrap();
-    assert_eq!(resp.id(), Some(1));
+    assert_eq!(resp.id(), None);
     assert_eq!(resp.into_data().unwrap(), SequencerStatus::Active);
     assert_eq!(sync_gw.session().in_flight_count(), 0);
     assert!(

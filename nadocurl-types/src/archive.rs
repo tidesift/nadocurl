@@ -1,7 +1,7 @@
 //! Nado Archive (Indexer) v1 query requests and historical market/account response models
 //! (`POST /archive/v1`).
 
-use std::collections::BTreeMap;
+use std::{boxed::Box, collections::BTreeMap};
 
 use packvec::{ThinVec, Utf8Bytes};
 #[cfg(feature = "serde")]
@@ -10,12 +10,125 @@ use vitrina::View;
 
 use crate::{
   enums::{CandlestickGranularity, TxType},
-  fixed::I128X18,
-  gateway::execute::Order,
+  fixed::{Decimal, I128X18},
+  gateway::{
+    execute::Order,
+    query::{PerpBalance, PerpProduct, SpotBalance, SpotProduct},
+  },
   ids::{
     EvmAddress, OrderAppendix, OrderDigest, OrderNonce, ProductId, SignatureHex, Subaccount,
     TimestampSec, TxHash,
   },
+};
+
+/// Tagged spot or perpetual balance snapshot embedded in Archive orders, matches, and events.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  view = copy,
+  is(attrs(inline)),
+  unwrap(attrs(inline)),
+  try_unwrap(attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[non_exhaustive]
+pub enum ArchiveBalance {
+  /// Spot product balance (`{"spot": ...}`).
+  Spot(SpotBalance),
+  /// Perpetual product balance (`{"perp": ...}`).
+  Perp(PerpBalance),
+}
+
+/// Base and optional quote balance snapshot pair embedded in Archive orders and matches.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct ArchiveBalancePair {
+  /// Base product balance (spot or perp).
+  base: ArchiveBalance,
+  /// Optional quote collateral balance (present when populated on isolated/spot records).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  quote: Option<ArchiveBalance>,
+}
+
+/// Tagged spot or perpetual product snapshot embedded in Archive [`SubaccountEvent`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[non_exhaustive]
+pub enum ArchiveProduct {
+  /// Spot product snapshot (`{"spot": ...}`).
+  Spot(Box<SpotProduct>),
+  /// Perpetual product snapshot (`{"perp": ...}`).
+  Perp(Box<PerpProduct>),
+}
+
+/// Externally tagged sequencer transaction tag extracted from `IndexedTx.tx`
+/// (for example, `{"match_orders": {...}}`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(attrs(inline)), get(const, attrs(inline)))]
+pub struct IndexedTxPayload {
+  /// Top-level sequencer transaction variant name (for example, `"match_orders"`, `"settle_pnl"`).
+  #[view(new(into), get(const = false))]
+  tx_type: Utf8Bytes,
+}
+
+#[cfg(feature = "serde")]
+const _: () = {
+  use core::fmt;
+
+  use serde::{
+    Deserializer, Serializer,
+    de::{Error as DeError, IgnoredAny, MapAccess, Visitor},
+    ser::SerializeMap,
+  };
+
+  impl Serialize for IndexedTxPayload {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      let mut map = serializer.serialize_map(Some(1))?;
+      map.serialize_entry(self.tx_type.as_str(), &crate::error::Empty)?;
+      map.end()
+    }
+  }
+
+  impl<'de> Deserialize<'de> for IndexedTxPayload {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      struct IndexedTxPayloadVisitor;
+
+      impl<'de> Visitor<'de> for IndexedTxPayloadVisitor {
+        type Value = IndexedTxPayload;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+          formatter.write_str("an externally tagged sequencer transaction JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+          let Some(tx_type) = map.next_key::<Utf8Bytes>()? else {
+            return Err(A::Error::custom(
+              "sequencer tx object must contain a transaction variant key",
+            ));
+          };
+          let _: IgnoredAny = map.next_value()?;
+          if let Some(extra) = map.next_key::<Utf8Bytes>()? {
+            return Err(A::Error::custom(format_args!(
+              "unexpected second key `{}` in externally tagged sequencer tx",
+              extra.as_str()
+            )));
+          }
+          Ok(IndexedTxPayload { tx_type })
+        }
+      }
+
+      deserializer.deserialize_map(IndexedTxPayloadVisitor)
+    }
+  }
 };
 
 /// OHLCV candlestick bar returned by Archive `candlesticks` and `edge_candlesticks`.
@@ -103,6 +216,12 @@ pub struct IndexedTx {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   tx_type: Option<TxType>,
+  /// Externally tagged raw sequencer transaction descriptor (`{"match_orders": {...}}`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  tx: Option<IndexedTxPayload>,
 }
 
 /// Executed trade match returned by Archive `matches`.
@@ -156,6 +275,60 @@ pub struct MatchEvent {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   timestamp: Option<TimestampSec>,
+  /// Subaccount balance snapshot before this match.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pre_balance: Option<ArchiveBalancePair>,
+  /// Subaccount balance snapshot after this match.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  post_balance: Option<ArchiveBalancePair>,
+  /// Unrealized net entry notional (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  net_entry_unrealized: Option<I128X18>,
+  /// Cumulative net entry notional (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  net_entry_cumulative: Option<I128X18>,
+  /// Whether this subaccount was the aggressive taker.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  is_taker: Option<bool>,
+  /// Closed position quantity attributed to this match (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  closed_amount: Option<I128X18>,
+  /// Realized entry quote value of the closed quantity (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  closed_net_entry: Option<I128X18>,
+  /// Isolated margin allocated to the closed portion (`x18`; `null` for cross margin).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  margin: Option<I128X18>,
+  /// Whether this fill was executed as an OTC match.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  is_otc: Option<bool>,
 }
 
 /// Query parameters for Archive `matches`.
@@ -247,6 +420,16 @@ pub struct HistoricalOrder {
   /// Sequencer submission index (stringified `u64`).
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
   submission_idx: u64,
+  /// Submission index of the last fill on this order (stringified `u64`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_u64_as_str"
+    )
+  )]
+  last_fill_submission_idx: Option<u64>,
   /// Signed original order amount (`x18`).
   amount: I128X18,
   /// Order limit price (`x18`).
@@ -281,6 +464,60 @@ pub struct HistoricalOrder {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   timestamp: Option<TimestampSec>,
+  /// Closed position quantity across fills on this order (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  closed_amount: Option<I128X18>,
+  /// Builder fee accrued on this order (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  builder_fee: Option<I128X18>,
+  /// Realized entry quote value of the closed quantity (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  closed_net_entry: Option<I128X18>,
+  /// Isolated margin closed by this order (`x18`; `null` for cross margin).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  closed_margin: Option<I128X18>,
+  /// Timestamp of the first fill on this order in Unix seconds.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  first_fill_timestamp: Option<TimestampSec>,
+  /// Timestamp of the most recent fill on this order in Unix seconds.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  last_fill_timestamp: Option<TimestampSec>,
+  /// Subaccount balance snapshot before the first fill.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pre_balance: Option<ArchiveBalancePair>,
+  /// Subaccount balance snapshot after the latest fill.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  post_balance: Option<ArchiveBalancePair>,
+  /// Whether this order was executed as an OTC fill.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  is_otc: Option<bool>,
 }
 
 /// Query parameters for Archive `orders`.
@@ -360,6 +597,25 @@ pub struct HistoricalOrdersResponse {
   orders: ThinVec<HistoricalOrder>,
 }
 
+/// Pagination limit mode accepted by Archive `events` (`{"raw": n}` or `{"txs": n}`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  view = copy,
+  is(attrs(inline)),
+  unwrap(attrs(inline)),
+  try_unwrap(attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[non_exhaustive]
+pub enum EventsLimit {
+  /// Maximum number of raw event records to return (`{"raw": n}`).
+  Raw(u32),
+  /// Maximum number of distinct transactions to return (`{"txs": n}`).
+  Txs(u32),
+}
+
 /// Historical balance/state event returned by Archive `events` and inside [`SubaccountSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
@@ -382,6 +638,30 @@ pub struct SubaccountEvent {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   isolated: Option<bool>,
+  /// Optional isolated product identifier (`null` for cross-margin events).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  isolated_product_id: Option<ProductId>,
+  /// Subaccount balance snapshot before this event.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pre_balance: Option<ArchiveBalance>,
+  /// Subaccount balance snapshot after this event.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  post_balance: Option<ArchiveBalance>,
+  /// Product snapshot at the time of this event.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  product: Option<ArchiveProduct>,
   /// Unrealized cumulative funding balance (`x18`).
   #[cfg_attr(
     feature = "serde",
@@ -406,6 +686,34 @@ pub struct SubaccountEvent {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   net_interest_cumulative: Option<I128X18>,
+  /// Unrealized net entry notional (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  net_entry_unrealized: Option<I128X18>,
+  /// Cumulative net entry notional (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  net_entry_cumulative: Option<I128X18>,
+  /// Cumulative quote volume attributed to this subaccount on this product (`x18`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  quote_volume_cumulative: Option<I128X18>,
+  /// Cumulative trade count attributed to this subaccount on this product.
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_u64_as_str"
+    )
+  )]
+  cumulative_trade_count: Option<u64>,
   /// Optional event timestamp in Unix seconds.
   #[cfg_attr(
     feature = "serde",
@@ -453,13 +761,13 @@ pub struct EventsQuery {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   isolated: Option<bool>,
-  /// Optional page size limit.
+  /// Optional page size limit (`{"raw": n}` or `{"txs": n}`).
   #[view(option, default(value = None))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  limit: Option<u32>,
+  limit: Option<EventsLimit>,
   /// Optional exclusive upper timestamp cursor (Unix seconds).
   #[view(option, default(value = None))]
   #[cfg_attr(
@@ -497,7 +805,11 @@ pub struct EventsResponse {
 
 /// Single perpetual funding rate observation returned by Archive `funding_rate` / `funding_rates`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct FundingRate {
@@ -507,13 +819,21 @@ pub struct FundingRate {
   funding_rate_x18: I128X18,
   /// Timestamp of this funding rate snapshot in Unix seconds.
   update_time: TimestampSec,
+  /// Optional time-weighted mark/index premium (`x18`).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  premium_x18: Option<I128X18>,
 }
 
-/// Multi-product funding rate map / history response (`funding_rates`).
+/// Multi-product funding rate map response (`funding_rates`), serialized as a top-level map
+/// keyed by [`ProductId`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct FundingRateHistory {
   /// Funding rate observations keyed by [`ProductId`].
   funding_rates: BTreeMap<ProductId, FundingRate>,
@@ -549,6 +869,17 @@ pub struct OraclePrice {
   update_time: TimestampSec,
 }
 
+/// Response payload for Archive `oracle_price` (`{"prices": [...]}`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct OraclePricesResponse {
+  /// Latest oracle price observations.
+  #[view(get(const = false))]
+  prices: ThinVec<OraclePrice>,
+}
+
 /// Perpetual index and mark price observation (`perp_prices`, `cached_perp_prices`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
@@ -563,6 +894,17 @@ pub struct PerpPrice {
   mark_price_x18: I128X18,
   /// Update timestamp in Unix seconds.
   update_time: TimestampSec,
+}
+
+/// Response payload for Archive `perp_prices`, serialized as a top-level map keyed by
+/// [`ProductId`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct PerpPricesResponse {
+  /// Latest perpetual mark/index prices keyed by [`ProductId`].
+  perp_prices: BTreeMap<ProductId, PerpPrice>,
 }
 
 /// Historical product state snapshot (`product_snapshots`).
@@ -617,6 +959,7 @@ pub struct ProductSnapshot {
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct MarketSnapshot {
   /// Snapshot timestamp in Unix seconds.
+  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::ts_sec_as_int"))]
   timestamp: TimestampSec,
   /// Cumulative unique subaccounts.
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_str_or_num"))]
@@ -638,6 +981,53 @@ pub struct MarketSnapshot {
   /// Snapshot oracle prices per product (`x18`).
   #[cfg_attr(feature = "serde", serde(default))]
   oracle_prices: BTreeMap<ProductId, I128X18>,
+  /// Spot money-market borrow rates per spot product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  borrow_rates: BTreeMap<ProductId, I128X18>,
+  /// Spot money-market deposit rates per spot product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  deposit_rates: BTreeMap<ProductId, I128X18>,
+  /// Cumulative inflows per product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  cumulative_inflows: BTreeMap<ProductId, I128X18>,
+  /// Cumulative outflows per product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  cumulative_outflows: BTreeMap<ProductId, I128X18>,
+  /// Cumulative liquidation notional per product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  cumulative_liquidation_amounts: BTreeMap<ProductId, I128X18>,
+  /// Cumulative maker fees per product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  cumulative_maker_fees: BTreeMap<ProductId, I128X18>,
+  /// Cumulative taker fees per product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  cumulative_taker_fees: BTreeMap<ProductId, I128X18>,
+  /// Cumulative sequencer fees per product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  cumulative_sequencer_fees: BTreeMap<ProductId, I128X18>,
+  /// Cumulative base trade sizes per product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  cumulative_trade_sizes: BTreeMap<ProductId, I128X18>,
+  /// Cumulative trade count per product.
+  #[cfg_attr(feature = "serde", serde(default))]
+  cumulative_trades: BTreeMap<ProductId, u64>,
+  /// Total spot borrows per spot product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  total_borrows: BTreeMap<ProductId, I128X18>,
+  /// Total spot deposits per spot product (`x18`).
+  #[cfg_attr(feature = "serde", serde(default))]
+  total_deposits: BTreeMap<ProductId, I128X18>,
+}
+
+/// Response payload for Archive `market_snapshots` (`{"snapshots": [...]}`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct MarketSnapshotsResponse {
+  /// Exchange-wide market snapshots ordered by descending timestamp.
+  #[view(get(const = false))]
+  snapshots: ThinVec<MarketSnapshot>,
 }
 
 /// Net trading fees collected for a product (`market_net_fees`).
@@ -654,42 +1044,205 @@ pub struct MarketNetFees {
   timestamp: TimestampSec,
 }
 
-/// Subaccount portfolio summary returned by Archive `portfolio`.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct PortfolioSummary {
-  /// Target subaccount.
-  subaccount: Subaccount,
-  /// Total account equity (`x18`).
-  total_equity_x18: I128X18,
-  /// Unrealized PnL across open positions (`x18`).
-  unrealized_pnl_x18: I128X18,
-  /// Cumulative realized PnL (`x18`).
-  realized_pnl_x18: I128X18,
-  /// Cumulative trading volume (`x18`).
-  cumulative_volume_x18: I128X18,
-  /// Cumulative trading fees paid (`x18`).
-  cumulative_fees_x18: I128X18,
-  /// Snapshot timestamp in Unix seconds.
-  timestamp: TimestampSec,
+/// Portfolio history timeframe key returned by Archive `portfolio`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
+#[non_exhaustive]
+pub enum PortfolioPeriod {
+  /// 24-hour cross + perp window (`"day"`).
+  Day,
+  /// 7-day cross + perp window (`"week"`).
+  Week,
+  /// 30-day cross + perp window (`"month"`).
+  Month,
+  /// All-time cross + perp window (`"allTime"`).
+  AllTime,
+  /// 24-hour perpetual-only window (`"perpDay"`).
+  PerpDay,
+  /// 7-day perpetual-only window (`"perpWeek"`).
+  PerpWeek,
+  /// 30-day perpetual-only window (`"perpMonth"`).
+  PerpMonth,
+  /// All-time perpetual-only window (`"perpAllTime"`).
+  PerpAllTime,
+  /// Unrecognized wire period key (rejected under `strict-serde`).
+  Other(Utf8Bytes),
 }
 
-/// Historical time-series point returned by Archive `portfolio_history`.
+impl PortfolioPeriod {
+  /// Returns the wire-format string representation.
+  #[inline]
+  pub fn as_str(&self) -> &str {
+    match self {
+      Self::Day => "day",
+      Self::Week => "week",
+      Self::Month => "month",
+      Self::AllTime => "allTime",
+      Self::PerpDay => "perpDay",
+      Self::PerpWeek => "perpWeek",
+      Self::PerpMonth => "perpMonth",
+      Self::PerpAllTime => "perpAllTime",
+      Self::Other(s) => s.as_str(),
+    }
+  }
+
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "day" => Some(Self::Day),
+      "week" => Some(Self::Week),
+      "month" => Some(Self::Month),
+      "allTime" => Some(Self::AllTime),
+      "perpDay" => Some(Self::PerpDay),
+      "perpWeek" => Some(Self::PerpWeek),
+      "perpMonth" => Some(Self::PerpMonth),
+      "perpAllTime" => Some(Self::PerpAllTime),
+      _ => None,
+    }
+  }
+}
+
+open_str_enum_impls!(PortfolioPeriod, "a Nado portfolio timeframe string");
+
+/// `[timestamp, value]` decimal series point inside [`PortfolioTimeframe`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct PortfolioHistoryPoint {
+pub struct PortfolioPoint {
   /// Bucket timestamp in Unix seconds.
   timestamp: TimestampSec,
-  /// Account equity (`x18`).
-  equity_x18: I128X18,
-  /// Cumulative or period PnL (`x18`).
-  pnl_x18: I128X18,
-  /// Cumulative or period trading volume (`x18`).
-  volume_x18: I128X18,
+  /// Observed decimal value (account equity, PnL, volume, or trade size).
+  value: Decimal,
+}
+
+/// `[timestamp, count]` integer series point inside [`PortfolioTimeframe`].
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+pub struct PortfolioCountPoint {
+  /// Bucket timestamp in Unix seconds.
+  timestamp: TimestampSec,
+  /// Number of traded markets in the bucket.
+  count: u64,
+}
+
+#[cfg(feature = "serde")]
+const _: () = {
+  use serde::{Deserializer, Serializer, ser::SerializeTuple};
+
+  #[derive(Deserialize)]
+  #[repr(transparent)]
+  struct WireDecimal(#[serde(with = "crate::utils::serde::decimal_str_or_num")] Decimal);
+
+  #[derive(Deserialize)]
+  #[repr(transparent)]
+  struct WireU64(#[serde(with = "crate::utils::serde::u64_str_or_num")] u64);
+
+  impl Serialize for PortfolioPoint {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      let mut tup = serializer.serialize_tuple(2)?;
+      tup.serialize_element(&self.timestamp)?;
+      tup.serialize_element(&self.value)?;
+      tup.end()
+    }
+  }
+
+  impl<'de> Deserialize<'de> for PortfolioPoint {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      let (timestamp, value): (TimestampSec, WireDecimal) = Deserialize::deserialize(deserializer)?;
+      Ok(Self {
+        timestamp,
+        value: value.0,
+      })
+    }
+  }
+
+  impl Serialize for PortfolioCountPoint {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      let mut tup = serializer.serialize_tuple(2)?;
+      tup.serialize_element(&self.timestamp)?;
+      tup.serialize_element(&crate::utf8_from_string(std::format!("{}", self.count)))?;
+      tup.end()
+    }
+  }
+
+  impl<'de> Deserialize<'de> for PortfolioCountPoint {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      let (timestamp, count): (TimestampSec, WireU64) = Deserialize::deserialize(deserializer)?;
+      Ok(Self {
+        timestamp,
+        count: count.0,
+      })
+    }
+  }
+};
+
+/// Time-series metrics bundle for one timeframe returned by Archive `portfolio`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct PortfolioTimeframe {
+  /// Account equity time series (`accountValueHistory`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  account_value_history: ThinVec<PortfolioPoint>,
+  /// Cumulative PnL time series (`pnlHistory`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  pnl_history: ThinVec<PortfolioPoint>,
+  /// Cumulative volume time series (`volumeHistory`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  volume_history: ThinVec<PortfolioPoint>,
+  /// Trade size time series (`tradeSizeHistory`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  trade_size_history: ThinVec<PortfolioPoint>,
+  /// Active market count time series (`marketCountHistory`).
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  market_count_history: ThinVec<PortfolioCountPoint>,
+}
+
+/// `[period, timeframe]` tuple entry inside [`PortfolioResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+pub struct PortfolioPeriodEntry {
+  /// Timeframe window identifier (for example, `"day"`, `"allTime"`, `"perpMonth"`).
+  period: PortfolioPeriod,
+  /// Historical metric series for `period`.
+  timeframe: PortfolioTimeframe,
+}
+
+#[cfg(feature = "serde")]
+const _: () = {
+  use serde::{Deserializer, Serializer, ser::SerializeTuple};
+
+  impl Serialize for PortfolioPeriodEntry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      let mut tup = serializer.serialize_tuple(2)?;
+      tup.serialize_element(&self.period)?;
+      tup.serialize_element(&self.timeframe)?;
+      tup.end()
+    }
+  }
+
+  impl<'de> Deserialize<'de> for PortfolioPeriodEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      let (period, timeframe) = Deserialize::deserialize(deserializer)?;
+      Ok(Self { period, timeframe })
+    }
+  }
+};
+
+/// Response payload for Archive `portfolio` (array of `[period, timeframe]` entries).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct PortfolioResponse {
+  /// Per-window historical portfolio metrics (`day`, `week`, `month`, `allTime`, `perp*`).
+  #[view(get(const = false))]
+  periods: ThinVec<PortfolioPeriodEntry>,
 }
 
 /// Historical subaccount event snapshot returned by Archive `account_snapshots`.
@@ -727,9 +1280,9 @@ pub struct NlpSnapshot {
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_str_or_num"))]
   cumulative_trades: u64,
   /// Cumulative quote deposited via `mint_nlp` (`x18`).
-  cumulative_mint_usdc: I128X18,
+  cumulative_mint_quote: I128X18,
   /// Cumulative quote redeemed via `burn_nlp` (`x18`).
-  cumulative_burn_usdc: I128X18,
+  cumulative_burn_quote: I128X18,
   /// Cumulative vault PnL (`x18`).
   cumulative_pnl: I128X18,
   /// Total value locked in the NLP vault (`x18`).
@@ -822,6 +1375,17 @@ pub struct IsolatedSubaccountInfo {
   created_at: TimestampSec,
 }
 
+/// Response payload for Archive `isolated_subaccounts` (`{"isolated_subaccounts": [...]}`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct IsolatedSubaccountsResponse {
+  /// Derived isolated subaccounts belonging to the queried parent cross subaccount.
+  #[view(get(const = false))]
+  isolated_subaccounts: ThinVec<IsolatedSubaccountInfo>,
+}
+
 /// Public liquidation feed entry returned by Archive `liquidation_feed`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
@@ -845,7 +1409,7 @@ pub struct LiquidationFeedEntry {
   timestamp: TimestampSec,
 }
 
-/// On-chain batch settlement queue status returned by Archive `sequencer_backlog`.
+/// On-chain batch settlement queue status returned by Archive `backlog`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -862,6 +1426,26 @@ pub struct SequencerBacklog {
   backlog_size: u64,
   /// Last update timestamp in Unix seconds.
   updated_at: TimestampSec,
+  /// Estimated time to drain the backlog in seconds, when available.
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_decimal_str_or_num"
+    )
+  )]
+  backlog_eta_in_seconds: Option<Decimal>,
+  /// Observed transaction throughput (transactions per second), when available.
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_decimal_str_or_num"
+    )
+  )]
+  txs_per_second: Option<Decimal>,
 }
 
 /// Direct L2 deposit address returned by Archive `direct_deposit_address`.
@@ -946,7 +1530,7 @@ pub struct ArchiveProductsQuery {
   product_ids: ThinVec<ProductId>,
 }
 
-/// Time-window query payload for Archive `nlp_snapshots` and `market_snapshots`.
+/// Time-window query payload for Archive `nlp_snapshots` and `market_snapshots.interval`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(
   new(const, attrs(inline)),
@@ -972,6 +1556,27 @@ pub struct ArchiveSnapshotsQuery {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   max_time: Option<TimestampSec>,
+}
+
+/// Query payload for Archive `market_snapshots` (`{"interval": ..., "product_ids"?: ...}`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct MarketSnapshotsQuery {
+  /// Snapshot granularity, count, and optional `max_time` cursor.
+  interval: ArchiveSnapshotsQuery,
+  /// Optional product IDs to include in each snapshot.
+  #[view(option, default(value = None), get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  product_ids: Option<ThinVec<ProductId>>,
 }
 
 /// Subaccount-scoped query payload for Archive `portfolio` / `isolated_subaccounts`.
@@ -1010,16 +1615,17 @@ pub enum ArchiveQuery {
   OraclePrice(ArchiveProductsQuery),
   /// Latest perpetual mark/index prices (`{"perp_prices": ...}`).
   PerpPrices(ArchiveProductsQuery),
-  /// Historical exchange market snapshots (`{"market_snapshots": ...}`).
-  MarketSnapshots(ArchiveSnapshotsQuery),
+  /// Historical exchange market snapshots (`{"market_snapshots": {"interval": ...}}`).
+  MarketSnapshots(MarketSnapshotsQuery),
   /// Historical NLP vault snapshots (`{"nlp_snapshots": ...}`).
   NlpSnapshots(ArchiveSnapshotsQuery),
-  /// Subaccount portfolio summary (`{"portfolio": ...}`).
+  /// Subaccount portfolio history (`{"portfolio": ...}`).
   Portfolio(ArchiveSubaccountQuery),
   /// Derived isolated subaccounts (`{"isolated_subaccounts": ...}`).
   IsolatedSubaccounts(ArchiveSubaccountQuery),
   /// Quote asset USD price (`{"quote_price": {}}`).
   QuotePrice(crate::error::Empty),
-  /// Sequencer settlement backlog (`{"sequencer_backlog": {}}`).
+  /// Sequencer settlement backlog (`{"backlog": {}}`).
+  #[cfg_attr(feature = "serde", serde(rename = "backlog"))]
   SequencerBacklog(crate::error::Empty),
 }

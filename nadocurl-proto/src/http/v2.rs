@@ -1,5 +1,6 @@
-//! Transport-blind Nado Gateway v2 human-readable `Decimal` REST operations
-//! (`/v2/assets`, `/v2/orderbook`, `/v2/tickers`, `/v2/trades`, `/v2/contracts`).
+//! Transport-blind Nado Gateway v2 (`/gateway/v2/assets`, `/gateway/v2/orderbook`) and Archive
+//! v2 (`/archive/v2/tickers`, `/archive/v2/trades`, `/archive/v2/contracts`) human-readable
+//! `Decimal` REST operations.
 
 // `packvec::Utf8Bytes` has immutable `Eq`/`Ord`/`Hash`; its internal `UnsafeCell` is layout-only.
 #![allow(clippy::mutable_key_type)]
@@ -20,20 +21,24 @@ use crate::{
   rate_limit::RateLimitBucket,
 };
 
-fn encode_v2_get(path_and_query: Utf8Bytes) -> EncodedRequest {
+fn encode_v2_get(
+  service: EndpointService,
+  path_and_query: Utf8Bytes,
+  weight: u32,
+) -> EncodedRequest {
   EncodedRequest::new(
-    EndpointService::GatewayV2,
+    service,
     HttpMethod::Get,
     path_and_query,
     EncodedBody::Empty,
     AuthRequirement::Public,
     RateLimitBucket::StandardIp,
-    1,
+    weight,
     true,
   )
 }
 
-/// Lists all supported Nado assets (`GET /v2/assets`).
+/// Lists all supported Nado assets (`GET /gateway/v2/assets`, IP weight `2`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, View)]
 #[view(view = copy, new(const, attrs(inline)))]
 pub struct GetV2Assets;
@@ -42,7 +47,11 @@ impl HttpOperation for GetV2Assets {
   type Response = ThinVec<V2Asset>;
 
   fn encode<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
-    Ok(encode_v2_get(Utf8Bytes::from_static("/assets")))
+    Ok(encode_v2_get(
+      EndpointService::GatewayV2,
+      Utf8Bytes::from_static("/assets"),
+      2,
+    ))
   }
 
   fn decode<C: JsonCodec>(
@@ -87,7 +96,11 @@ impl HttpOperation for GetV2OrderBook {
     query
       .push_str("ticker_id", self.ticker_id.as_str())
       .push_u64("depth", u64::from(self.depth));
-    Ok(encode_v2_get(utf8_from_string(query.finish("/orderbook"))))
+    Ok(encode_v2_get(
+      EndpointService::GatewayV2,
+      utf8_from_string(query.finish("/orderbook")),
+      1,
+    ))
   }
 
   fn decode<C: JsonCodec>(
@@ -100,7 +113,7 @@ impl HttpOperation for GetV2OrderBook {
   }
 }
 
-/// Fetches 24-hour market tickers (`GET /v2/tickers`).
+/// Fetches 24-hour market tickers (`GET /archive/v2/tickers`, IP weight `2`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, View)]
 #[view(
   view = copy,
@@ -122,7 +135,11 @@ impl HttpOperation for GetV2Tickers {
     if let Some(market) = self.market {
       query.push_str("market", market.as_str());
     }
-    Ok(encode_v2_get(utf8_from_string(query.finish("/tickers"))))
+    Ok(encode_v2_get(
+      EndpointService::ArchiveV2,
+      utf8_from_string(query.finish("/tickers")),
+      2,
+    ))
   }
 
   fn decode<C: JsonCodec>(
@@ -135,7 +152,8 @@ impl HttpOperation for GetV2Tickers {
   }
 }
 
-/// Fetches recent executed trades for a ticker (`GET /v2/trades`).
+/// Fetches recent executed trades for a ticker (`GET /archive/v2/trades`, IP weight
+/// `2 + limit / 50`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(
   new(const, attrs(inline)),
@@ -145,7 +163,7 @@ impl HttpOperation for GetV2Tickers {
 pub struct GetV2Trades {
   /// Market ticker identifier (for example, `BTC-PERP_USDT0`).
   ticker_id: Symbol,
-  /// Optional maximum number of trades to return.
+  /// Optional maximum number of trades to return (defaults to `100`, capped at `500`).
   #[view(option, default(value = None))]
   limit: Option<u32>,
   /// Optional upper trade ID cursor for pagination.
@@ -175,7 +193,13 @@ impl HttpOperation for GetV2Trades {
     if let Some(max_trade_id) = self.max_trade_id {
       query.push_u64("max_trade_id", max_trade_id);
     }
-    Ok(encode_v2_get(utf8_from_string(query.finish("/trades"))))
+    let effective_limit = self.limit.unwrap_or(100).min(500);
+    let weight = 2_u32.saturating_add(effective_limit / 50);
+    Ok(encode_v2_get(
+      EndpointService::ArchiveV2,
+      utf8_from_string(query.finish("/trades")),
+      weight,
+    ))
   }
 
   fn decode<C: JsonCodec>(
@@ -188,7 +212,7 @@ impl HttpOperation for GetV2Trades {
   }
 }
 
-/// Fetches perpetual and spot contract specifications (`GET /v2/contracts`).
+/// Fetches perpetual and spot contract specifications (`GET /archive/v2/contracts`, IP weight `2`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, View)]
 #[view(view = copy, new(const, attrs(inline)))]
 pub struct GetV2Contracts;
@@ -197,7 +221,11 @@ impl HttpOperation for GetV2Contracts {
   type Response = BTreeMap<Symbol, V2Contract>;
 
   fn encode<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
-    Ok(encode_v2_get(Utf8Bytes::from_static("/contracts")))
+    Ok(encode_v2_get(
+      EndpointService::ArchiveV2,
+      Utf8Bytes::from_static("/contracts"),
+      2,
+    ))
   }
 
   fn decode<C: JsonCodec>(

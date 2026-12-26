@@ -296,7 +296,7 @@ impl EndpointService {
         "https://trigger.prod.nado.xyz/v1"
       }
       (Environment::Mainnet, EndpointTier::Legacy, Self::RewardsV1) => {
-        "https://api.prod.nado.xyz/rewards/v1"
+        "https://archive.prod.nado.xyz/rewards/v1"
       }
       (Environment::Mainnet, EndpointTier::Legacy, Self::GatewayWsV1) => {
         "wss://gateway.prod.nado.xyz/v1/ws"
@@ -325,7 +325,7 @@ impl EndpointService {
         "https://trigger.test.nado.xyz/v1"
       }
       (Environment::Testnet, EndpointTier::Legacy, Self::RewardsV1) => {
-        "https://api.test.nado.xyz/rewards/v1"
+        "https://archive.test.nado.xyz/rewards/v1"
       }
       (Environment::Testnet, EndpointTier::Legacy, Self::GatewayWsV1) => {
         "wss://gateway.test.nado.xyz/v1/ws"
@@ -354,7 +354,7 @@ impl EndpointService {
         "https://direct-trigger.prod.nado-backend.xyz/v1"
       }
       (Environment::Mainnet, EndpointTier::DirectTokyo, Self::RewardsV1) => {
-        "https://api.prod.nado.xyz/rewards/v1"
+        "https://direct-archive.prod.nado-backend.xyz/rewards/v1"
       }
       (Environment::Mainnet, EndpointTier::DirectTokyo, Self::GatewayWsV1) => {
         "wss://direct-gateway.prod.nado-backend.xyz/v1/ws"
@@ -383,7 +383,7 @@ impl EndpointService {
         "https://direct-trigger.test.nado-backend.xyz/v1"
       }
       (Environment::Testnet, EndpointTier::DirectTokyo, Self::RewardsV1) => {
-        "https://api.test.nado.xyz/rewards/v1"
+        "https://direct-archive.test.nado-backend.xyz/rewards/v1"
       }
       (Environment::Testnet, EndpointTier::DirectTokyo, Self::GatewayWsV1) => {
         "wss://direct-gateway.test.nado-backend.xyz/v1/ws"

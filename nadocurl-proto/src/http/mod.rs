@@ -1,5 +1,5 @@
 //! Transport-blind Nado REST operations across Gateway v1 (queries, Edge queries, signed
-//! executes), Gateway v2, Archive v1, Trigger v1, and Rewards v1.
+//! executes), Gateway v2, Archive v1/v2, Trigger v1, and Rewards v1.
 
 /// Archive (Indexer) v1 historical market and account query operations (`POST /archive/v1`).
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
@@ -24,7 +24,8 @@ pub mod execute;
 pub mod gateway;
 /// Core `HttpOperation` trait, `EncodedRequest`, and uniform response/error decoders.
 pub mod operation;
-/// Rewards Service v1 points, leaderboard, and xStocks operations (`GET /rewards/v1/*`).
+/// Rewards Service v1 points, leaderboard, and xStocks operations (`POST /rewards/v1` and
+/// `GET /rewards/v1/xstocks/markets`).
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(
   docsrs,
@@ -38,7 +39,8 @@ pub mod rewards;
   doc(cfg(all(feature = "serde", any(feature = "std", feature = "alloc"))))
 )]
 pub mod trigger;
-/// Gateway v2 human-readable `Decimal` REST operations (`GET /gateway/v2/*`).
+/// Gateway v2 (`/gateway/v2/*`) and Archive v2 (`/archive/v2/*`) human-readable `Decimal` REST
+/// operations.
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(
   docsrs,
