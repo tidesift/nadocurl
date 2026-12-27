@@ -1007,7 +1007,7 @@ mod alloc_tests {
         CancelOrdersExecute, CancelProductOrdersExecute, Cancellation, CancellationProducts,
         DeleteOrderSigner, DeleteOrderSignerExecute, GatewayExecute, LinkSigner, LinkSignerExecute,
         LiquidateSubaccount, LiquidateSubaccountExecute, MintNlp, MintNlpExecute, Order,
-        OrderSignerExecute, PlaceOrderExecute, PlaceOrderResponse, PlaceOrdersExecute,
+        OrderSignerExecute, PlaceOrderExecute, PlaceOrderResponse, PlaceOrdersExecute, TokenAmount,
         TransferQuote, TransferQuoteExecute, TransferQuoteV2, TransferQuoteV2Execute,
         WithdrawCollateral, WithdrawCollateralExecute, WithdrawCollateralV2,
         WithdrawCollateralV2Execute,
@@ -1552,10 +1552,20 @@ mod alloc_tests {
     assert_eq!(cap.cancel_signature(), &sig);
     assert_eq!(cap.place_order(), &place);
 
-    let wc = WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1);
+    let wc = WithdrawCollateral::new(
+      sub,
+      ProductId::QUOTE,
+      TokenAmount::from_raw(1_000_000_000_000_000_000),
+      1,
+    );
     assert_eq!(
       (wc.sender(), wc.product_id(), wc.amount(), wc.nonce()),
-      (sub, ProductId::QUOTE, U128X18::ONE, 1)
+      (
+        sub,
+        ProductId::QUOTE,
+        TokenAmount::from_raw(1_000_000_000_000_000_000),
+        1
+      )
     );
     let wce = WithdrawCollateralExecute::new(wc, sig.clone())
       .with_spot_leverage(true)
@@ -1565,8 +1575,13 @@ mod alloc_tests {
       (Some(true), Some(false))
     );
 
-    let wc2 =
-      WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2).with_max_fee(U128X18::ONE);
+    let wc2 = WithdrawCollateralV2::new(
+      sub,
+      ProductId::QUOTE,
+      TokenAmount::from_raw(1_000_000_000_000_000_000),
+      2,
+    )
+    .with_max_fee(U128X18::ONE);
     assert_eq!(wc2.max_fee(), Some(U128X18::ONE));
     let wc2e = WithdrawCollateralV2Execute::new(wc2, sig.clone()).with_spot_leverage(false);
     assert_eq!(wc2e.spot_leverage(), Some(false));
@@ -1988,8 +2003,8 @@ mod serde_alloc_tests {
       NlpPoolInfo, Nonces, NoncesQuery, OpenOrder, Order, OrderBook, OrderQuery,
       OrderSignerExecute, OrderSigners, OrderSignersQuery, OrdersQuery, PlaceOrderExecute,
       PlaceOrderResponse, PlaceOrdersExecute, ProductOrders, SubaccountInfo, SubaccountInfoQuery,
-      SubaccountOrders, SymbolsData, SymbolsQuery, V2Asset, V2Contract, V2OrderBook, V2Ticker,
-      V2Trade,
+      SubaccountOrders, SymbolsData, SymbolsQuery, TokenAmount, V2Asset, V2Contract, V2OrderBook,
+      V2Ticker, V2Trade,
       execute::{
         AddOrderSigner, AddOrderSignerExecute, BurnNlp, BurnNlpExecute, DeleteOrderSigner,
         DeleteOrderSignerExecute, LinkSigner, LinkSignerExecute, LiquidateSubaccount,
@@ -2645,7 +2660,12 @@ mod serde_alloc_tests {
       ))),
       GatewayExecute::WithdrawCollateral(
         WithdrawCollateralExecute::new(
-          WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+          WithdrawCollateral::new(
+            sub,
+            ProductId::QUOTE,
+            TokenAmount::from_raw(1_000_000_000_000_000_000),
+            1,
+          ),
           sig.clone(),
         )
         .with_spot_leverage(true)
@@ -2653,8 +2673,13 @@ mod serde_alloc_tests {
       ),
       GatewayExecute::WithdrawCollateralV2(
         WithdrawCollateralV2Execute::new(
-          WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2)
-            .with_max_fee(U128X18::ONE),
+          WithdrawCollateralV2::new(
+            sub,
+            ProductId::QUOTE,
+            TokenAmount::from_raw(1_000_000_000_000_000_000),
+            2,
+          )
+          .with_max_fee(U128X18::ONE),
           sig.clone(),
         )
         .with_spot_leverage(false),

@@ -230,6 +230,48 @@ pub struct CancelAndPlaceExecute {
   place_order: PlaceOrderExecute,
 }
 
+/// A withdrawal amount in the underlying ERC-20 token's smallest units.
+///
+/// The token's decimals depend on the product. For example, one USDT0 (product 0) is
+/// `1_000_000` raw units, while one wETH (product 3) is `1_000_000_000_000_000_000`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct TokenAmount(u128);
+
+impl TokenAmount {
+  /// Creates an amount from raw ERC-20 base units.
+  #[inline]
+  pub const fn from_raw(raw: u128) -> Self {
+    Self(raw)
+  }
+
+  /// Returns the number of raw ERC-20 base units.
+  #[inline]
+  pub const fn raw(self) -> u128 {
+    self.0
+  }
+
+  /// Returns whether the amount is zero.
+  #[inline]
+  pub const fn is_zero(self) -> bool {
+    self.0 == 0
+  }
+}
+
+#[cfg(feature = "serde")]
+impl Serialize for TokenAmount {
+  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    crate::utils::serde::serialize_u128_str(self.0, serializer)
+  }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for TokenAmount {
+  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    crate::utils::serde::deserialize_u128_str(deserializer).map(Self)
+  }
+}
+
 /// EIP-712 signed `WithdrawCollateral` (v1) payload.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
@@ -241,8 +283,8 @@ pub struct WithdrawCollateral {
   sender: Subaccount,
   /// Spot product ID to withdraw (`0` for `USDT0`).
   product_id: ProductId,
-  /// Unsigned `x18` withdrawal quantity.
-  amount: U128X18,
+  /// Withdrawal quantity in the product's raw ERC-20 token units.
+  amount: TokenAmount,
   /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
   nonce: u64,
@@ -293,8 +335,8 @@ pub struct WithdrawCollateralV2 {
   sender: Subaccount,
   /// Spot product ID to withdraw.
   product_id: ProductId,
-  /// Unsigned `x18` withdrawal quantity.
-  amount: U128X18,
+  /// Withdrawal quantity in the product's raw ERC-20 token units.
+  amount: TokenAmount,
   /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
   nonce: u64,

@@ -113,8 +113,8 @@ mod alloc_tests {
     U128X18, Utf8Bytes,
     gateway::execute::{
       AddOrderSigner, BurnNlp, Cancellation, CancellationProducts, DeleteOrderSigner, LinkSigner,
-      LiquidateSubaccount, MintNlp, Order, TransferQuote, TransferQuoteV2, WithdrawCollateral,
-      WithdrawCollateralV2,
+      LiquidateSubaccount, MintNlp, Order, TokenAmount, TransferQuote, TransferQuoteV2,
+      WithdrawCollateral, WithdrawCollateralV2,
     },
     trigger::{DependencyUpdate, ListTriggerOrdersTx},
     ws::StreamAuthenticationTx,
@@ -328,7 +328,12 @@ mod alloc_tests {
         &signer,
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+        WithdrawCollateral::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(1_000_000_000_000_000_000),
+          1
+        ),
       )
       .is_ok()
     );
@@ -337,7 +342,12 @@ mod alloc_tests {
         &signer,
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2),
+        WithdrawCollateralV2::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(1_000_000_000_000_000_000),
+          2
+        ),
       )
       .is_ok()
     );

@@ -258,8 +258,8 @@ mod alloc_tests {
       Utf8Bytes,
       gateway::execute::{
         AddOrderSigner, BurnNlp, Cancellation, CancellationProducts, DeleteOrderSigner, LinkSigner,
-        LiquidateSubaccount, MintNlp, Order, TransferQuote, TransferQuoteV2, WithdrawCollateral,
-        WithdrawCollateralV2,
+        LiquidateSubaccount, MintNlp, Order, TokenAmount, TransferQuote, TransferQuoteV2,
+        WithdrawCollateral, WithdrawCollateralV2,
       },
       trigger::{DependencyUpdate, ListTriggerOrdersTx},
       ws::{StreamAuthenticationTx, WsProductStream, WsStreamSpec},
@@ -643,7 +643,12 @@ mod alloc_tests {
         NadoSignRequest::for_withdraw_collateral(
           ChainId::INK_MAINNET,
           owner,
-          WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+          WithdrawCollateral::new(
+            sub,
+            ProductId::QUOTE,
+            TokenAmount::from_raw(1_000_000_000_000_000_000),
+            1,
+          ),
         )
         .unwrap(),
         Eip712PrimaryType::WithdrawCollateral,
@@ -652,7 +657,12 @@ mod alloc_tests {
         NadoSignRequest::for_withdraw_collateral_v2(
           ChainId::INK_MAINNET,
           owner,
-          WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2),
+          WithdrawCollateralV2::new(
+            sub,
+            ProductId::QUOTE,
+            TokenAmount::from_raw(1_000_000_000_000_000_000),
+            2,
+          ),
         )
         .unwrap(),
         Eip712PrimaryType::WithdrawCollateralV2,
@@ -816,7 +826,7 @@ mod alloc_tests {
       NadoSignRequest::for_withdraw_collateral(
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ZERO, 1),
+        WithdrawCollateral::new(sub, ProductId::QUOTE, TokenAmount::from_raw(0), 1),
       )
       .is_err()
     );
@@ -824,7 +834,7 @@ mod alloc_tests {
       NadoSignRequest::for_withdraw_collateral_v2(
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ZERO, 2),
+        WithdrawCollateralV2::new(sub, ProductId::QUOTE, TokenAmount::from_raw(0), 2),
       )
       .is_err()
     );
@@ -907,7 +917,12 @@ mod alloc_tests {
         &fail_signer,
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+        WithdrawCollateral::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(1_000_000_000_000_000_000),
+          1
+        ),
       )
       .is_err()
     );
@@ -916,7 +931,12 @@ mod alloc_tests {
         &fail_signer,
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2),
+        WithdrawCollateralV2::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(1_000_000_000_000_000_000),
+          2
+        ),
       )
       .is_err()
     );
@@ -1222,7 +1242,7 @@ mod serde_tests {
           CancelOrdersExecute, CancelProductOrdersExecute, Cancellation, CancellationProducts,
           DeleteOrderSigner, DeleteOrderSignerExecute, GatewayExecute, LinkSigner,
           LinkSignerExecute, LiquidateSubaccount, LiquidateSubaccountExecute, MintNlp,
-          MintNlpExecute, Order, PlaceOrderExecute, PlaceOrdersExecute, TransferQuote,
+          MintNlpExecute, Order, PlaceOrderExecute, PlaceOrdersExecute, TokenAmount, TransferQuote,
           TransferQuoteExecute, TransferQuoteV2, TransferQuoteV2Execute, WithdrawCollateral,
           WithdrawCollateralExecute, WithdrawCollateralV2, WithdrawCollateralV2Execute,
         },
@@ -2065,7 +2085,12 @@ mod serde_tests {
 
     // ALL 10 void execute ops (valid encode + decode + zero-amount err + bad-sig err).
     let wc = WithdrawCollateralOp::from(WithdrawCollateralExecute::new(
-      WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+      WithdrawCollateral::new(
+        sub,
+        ProductId::QUOTE,
+        TokenAmount::from_raw(1_000_000_000_000_000_000),
+        1,
+      ),
       sig.clone(),
     ));
     assert_eq!(wc.execute().tx().nonce(), 1);
@@ -2076,7 +2101,7 @@ mod serde_tests {
     );
     assert!(
       WithdrawCollateralOp::new(WithdrawCollateralExecute::new(
-        WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ZERO, 1),
+        WithdrawCollateral::new(sub, ProductId::QUOTE, TokenAmount::from_raw(0), 1),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2084,18 +2109,23 @@ mod serde_tests {
     );
 
     let wc2 = WithdrawCollateralV2Op::from(WithdrawCollateralV2Execute::new(
-      WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2),
+      WithdrawCollateralV2::new(
+        sub,
+        ProductId::QUOTE,
+        TokenAmount::from_raw(1_000_000_000_000_000_000),
+        2,
+      ),
       sig.clone(),
     ));
     assert_eq!(wc2.execute().tx().nonce(), 2);
-    assert_eq!(wc2.encode(&codec).unwrap().weight(), 20);
+    assert_eq!(wc2.encode(&codec).unwrap().weight(), 10);
     assert_eq!(
       wc2.decode(200, br#"{"status":"success"}"#, &codec).unwrap(),
       Empty
     );
     assert!(
       WithdrawCollateralV2Op::new(WithdrawCollateralV2Execute::new(
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ZERO, 2),
+        WithdrawCollateralV2::new(sub, ProductId::QUOTE, TokenAmount::from_raw(0), 2),
         sig.clone(),
       ))
       .encode(&codec)

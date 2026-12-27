@@ -56,6 +56,10 @@ fn place_order_weight(exec: &PlaceOrderExecute) -> u32 {
   }
 }
 
+fn withdrawal_weight(spot_leverage: Option<bool>) -> u32 {
+  if spot_leverage == Some(false) { 20 } else { 10 }
+}
+
 fn encode_gateway_execute<C: JsonCodec>(
   execute: &GatewayExecute,
   weight: u32,
@@ -341,7 +345,7 @@ macro_rules! void_execute_op {
         validate_signature(self.execute.signature())?;
         encode_gateway_execute(
           &GatewayExecute::$variant(self.execute.clone()),
-          $weight,
+          ($weight)(&self.execute),
           false,
           codec,
         )
@@ -388,7 +392,7 @@ macro_rules! void_execute_op {
         validate_signature(self.execute.signature())?;
         encode_gateway_execute(
           &GatewayExecute::$variant(Box::new(self.execute.clone())),
-          $weight,
+          ($weight)(&self.execute),
           false,
           codec,
         )
@@ -474,19 +478,19 @@ fn check_noop<T>(_: &T) -> Result<(), EncodeError> {
 }
 
 void_execute_op!(
-  /// Withdraws collateral v1 (`withdraw_collateral`, wallet weight `10`).
+  /// Withdraws collateral v1 (`withdraw_collateral`, wallet weight `10`, or `20` without spot leverage).
   WithdrawCollateralOp(WithdrawCollateralExecute),
   variant = WithdrawCollateral,
-  weight = 10,
+  weight = |exec: &WithdrawCollateralExecute| withdrawal_weight(exec.spot_leverage()),
   boxed = false,
   check_nonzero = check_withdraw
 );
 
 void_execute_op!(
-  /// Withdraws collateral v2 with dynamic sequencer fee cap (`withdraw_collateral_v2`, wallet weight `20`).
+  /// Withdraws collateral v2 (`withdraw_collateral_v2`, wallet weight `10`, or `20` without spot leverage).
   WithdrawCollateralV2Op(WithdrawCollateralV2Execute),
   variant = WithdrawCollateralV2,
-  weight = 20,
+  weight = |exec: &WithdrawCollateralV2Execute| withdrawal_weight(exec.spot_leverage()),
   boxed = false,
   check_nonzero = check_withdraw_v2
 );
@@ -495,7 +499,7 @@ void_execute_op!(
   /// Transfers quote collateral v1 between subaccounts (`transfer_quote`, wallet weight `10`).
   TransferQuoteOp(TransferQuoteExecute),
   variant = TransferQuote,
-  weight = 10,
+  weight = |_| 10,
   boxed = false,
   check_nonzero = check_transfer
 );
@@ -504,7 +508,7 @@ void_execute_op!(
   /// Transfers quote collateral v2 between subaccounts (`transfer_quote_v2`, wallet weight `10`).
   TransferQuoteV2Op(TransferQuoteV2Execute),
   variant = TransferQuoteV2,
-  weight = 10,
+  weight = |_| 10,
   boxed = false,
   check_nonzero = check_transfer_v2
 );
@@ -513,7 +517,7 @@ void_execute_op!(
   /// Liquidates an unhealthy subaccount (`liquidate_subaccount`, wallet weight `20`).
   LiquidateSubaccountOp(LiquidateSubaccountExecute),
   variant = LiquidateSubaccount,
-  weight = 20,
+  weight = |_| 20,
   boxed = true,
   check_nonzero = check_liquidate
 );
@@ -522,7 +526,7 @@ void_execute_op!(
   /// Mints NLP liquidity provider vault shares (`mint_nlp`, wallet weight `10`).
   MintNlpOp(MintNlpExecute),
   variant = MintNlp,
-  weight = 10,
+  weight = |_| 10,
   boxed = false,
   check_nonzero = check_mint_nlp
 );
@@ -531,7 +535,7 @@ void_execute_op!(
   /// Redeems NLP liquidity provider vault shares (`burn_nlp`, wallet weight `10`).
   BurnNlpOp(BurnNlpExecute),
   variant = BurnNlp,
-  weight = 10,
+  weight = |_| 10,
   boxed = false,
   check_nonzero = check_burn_nlp
 );
@@ -540,7 +544,7 @@ void_execute_op!(
   /// Links or revokes a full-execute delegated signer (`link_signer`, wallet weight `30`).
   LinkSignerOp(LinkSignerExecute),
   variant = LinkSigner,
-  weight = 30,
+  weight = |_| 30,
   boxed = false,
   check_nonzero = check_noop
 );
@@ -549,7 +553,7 @@ void_execute_op!(
   /// Registers a trade-only delegated order signer (`add_order_signer`, wallet weight `30`).
   AddOrderSignerOp(AddOrderSignerExecute),
   variant = AddOrderSigner,
-  weight = 30,
+  weight = |_| 30,
   boxed = false,
   check_nonzero = check_noop
 );
@@ -558,7 +562,7 @@ void_execute_op!(
   /// Revokes a trade-only delegated order signer (`delete_order_signer`, wallet weight `30`).
   DeleteOrderSignerOp(DeleteOrderSignerExecute),
   variant = DeleteOrderSigner,
-  weight = 30,
+  weight = |_| 30,
   boxed = false,
   check_nonzero = check_noop
 );

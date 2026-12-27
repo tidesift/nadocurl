@@ -18,6 +18,7 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Changed
 
+- **Breaking:** Withdrawal v1 and v2 amounts now use `gateway::TokenAmount::from_raw`, in the underlying token's smallest units, instead of `U128X18`; wallet weights follow the `spot_leverage` option.
 - **Breaking:** Preserve the full HTTP response (status, version, headers, and raw body on decode failure) in `nadocurl::http`:
   - `SyncHttpClient::execute`, `SyncHttpClient::execute_with_codec`, `AsyncHttpClient::execute`, and `AsyncHttpClient::execute_with_codec` now return `Result<http::Response<Op::Response>, HttpClientError<T::Error>>` (call `.into_body()` for the decoded payload).
   - `HttpClientError::Decode` now wraps `FailedResponse<DecodeError>` (re-exported at `nadocurl::FailedResponse` and `nadocurl::http::FailedResponse`) via `RawHttpResponse::decode_with`; bare `DecodeError` no longer converts into `HttpClientError`.
