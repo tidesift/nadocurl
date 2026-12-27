@@ -744,7 +744,7 @@ mod alloc_tests {
         NadoSignRequest::for_dependency_update(
           ChainId::INK_MAINNET,
           owner,
-          DependencyUpdate::new(sub, digest, nonce),
+          DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
         ),
         Eip712PrimaryType::DependencyUpdate,
       ),
@@ -1026,7 +1026,7 @@ mod alloc_tests {
         &fail_signer,
         ChainId::INK_MAINNET,
         owner,
-        DependencyUpdate::new(sub, digest, nonce),
+        DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
       )
       .is_err()
     );
@@ -1257,7 +1257,8 @@ mod serde_tests {
       rewards::{LeaderboardRankType, PointsLeaderboardQuery},
       trigger::{
         DependencyUpdate, ListTriggerOrdersQuery, ListTriggerOrdersTx, ListTwapExecutionsQuery,
-        PlaceTriggerOrderExecute, TimeTriggerCriteria, TriggerCriteria, UpdateDependencyExecute,
+        PlaceTriggerOrderExecute, PriceRequirement, PriceTriggerCriteria, TimeTriggerCriteria,
+        TriggerCriteria, UpdateDependencyExecute,
       },
       ws::{
         StreamAuthenticationTx, WsBookDepthEvent, WsEvent, WsProductStream, WsStreamSpec,
@@ -1618,14 +1619,14 @@ mod serde_tests {
         .is_empty()
     );
 
-    // 12: GetSubaccountInfo (0 txns -> 2, 1 txn -> 10, 2 txns -> 15)
+    // 12: GetSubaccountInfo (0 txns -> 2, 1 or more txns -> 10)
     let si0 = GetSubaccountInfo::from(SubaccountInfoQuery::new(sub));
     assert_eq!(si0.query().subaccount(), sub);
     assert_eq!(si0.encode(&codec).unwrap().weight(), 2);
     let si2 = GetSubaccountInfo::new(SubaccountInfoQuery::new(sub).with_txns(ThinVec::from_slice(
       &[Utf8Bytes::from_static("{}"), Utf8Bytes::from_static("{}")],
     )));
-    assert_eq!(si2.encode(&codec).unwrap().weight(), 15);
+    assert_eq!(si2.encode(&codec).unwrap().weight(), 10);
     assert!(
       !si0
         .decode(
@@ -2556,16 +2557,23 @@ mod serde_tests {
     let valid_price_trig = PlaceTriggerOrder::from(PlaceTriggerOrderExecute::new(
       pid,
       mk_order(I128X18::from_whole(50_000), I128X18::ONE, price_app),
-      TriggerCriteria::PriceAbove(I128X18::from_whole(51_000)),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+        PriceRequirement::OraclePriceAbove(I128X18::from_whole(51_000)),
+      )),
       sig.clone(),
     ));
     assert_eq!(valid_price_trig.execute().product_id(), pid);
     assert_eq!(valid_price_trig.encode(&codec).unwrap().weight(), 1);
     assert_eq!(
       valid_price_trig
-        .decode(200, br#"{"status":"success"}"#, &codec)
-        .unwrap(),
-      Empty
+        .decode(
+          200,
+          format!(r#"{{"status":"success","data":{{"digest":"{DIGEST_HEX}"}}}}"#).as_bytes(),
+          &codec
+        )
+        .unwrap()
+        .digest(),
+      digest
     );
 
     // Validation errors on PlaceTriggerOrder:
@@ -2575,7 +2583,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ONE, OrderAppendix::from_raw(2)),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2586,7 +2596,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ONE, OrderAppendix::DEFAULT_V1),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2616,7 +2628,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ONE, twap_app),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2626,7 +2640,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ZERO, I128X18::ONE, price_app),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2636,7 +2652,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ZERO, price_app),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2646,7 +2664,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ONE, price_app),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         bad_sig.clone(),
       ))
       .encode(&codec)
@@ -2674,7 +2694,9 @@ mod serde_tests {
           &codec,
         )
         .unwrap()
+        .unwrap()
         .cancelled_orders()
+        .unwrap()
         .is_empty()
     );
     assert!(
@@ -2731,7 +2753,9 @@ mod serde_tests {
           &codec,
         )
         .unwrap()
+        .unwrap()
         .cancelled_orders()
+        .unwrap()
         .is_empty()
     );
     assert!(
@@ -2744,10 +2768,10 @@ mod serde_tests {
     );
 
     let utd = UpdateTriggerDependency::from(UpdateDependencyExecute::new(
-      DependencyUpdate::new(sub, digest, nonce),
+      DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
       sig.clone(),
     ));
-    assert_eq!(utd.execute().tx().digest(), digest);
+    assert_eq!(utd.execute().tx().old_digest(), digest);
     assert_eq!(utd.encode(&codec).unwrap().weight(), 1);
     assert_eq!(
       utd.decode(200, br#"{"status":"success"}"#, &codec).unwrap(),
@@ -2755,7 +2779,7 @@ mod serde_tests {
     );
     assert!(
       UpdateTriggerDependency::new(UpdateDependencyExecute::new(
-        DependencyUpdate::new(sub, digest, nonce),
+        DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
         bad_sig.clone(),
       ))
       .encode(&codec)
@@ -3338,9 +3362,11 @@ mod serde_tests {
     let id = gw2.send_execute(cancel_exec_id, &codec).unwrap().unwrap();
     assert_eq!(id, 77);
     assert!(gw2.poll_outbound().unwrap().is_send_text());
-    let _ = gw2
-      .decode_response::<Empty, _>(10, r#"{"status":"success"}"#, &codec)
-      .unwrap();
+    assert!(
+      gw2
+        .decode_response::<Empty, _>(10, r#"{"status":"success"}"#, &codec)
+        .is_err()
+    );
     assert_eq!(gw2.in_flight_count(), 1);
     let _ = gw2
       .decode_response::<Empty, _>(15, r#"{"status":"success","id":77}"#, &codec)

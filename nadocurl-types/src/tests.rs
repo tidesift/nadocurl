@@ -866,7 +866,7 @@ mod serde_alloc_tests {
             "appendix": "4097",
             "nonce": "1757062078359666688"
           },
-          "trigger": {"last_price_below": "45500000000000000000000"},
+          "trigger": {"price_trigger": {"price_requirement": {"last_price_below": "45500000000000000000000"}}},
           "signature": "0xabcd"
         }
       }"#,

@@ -18,6 +18,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Changed
 
+- **Breaking:** Trigger price conditions and dependencies now use the nested venue shape; dependency updates take old and new digests. Trigger placement returns the digest and echoed ID, and cancellation responses retain optional details.
+- Correct Gateway query boolean and simulation transaction representations and account for simulation pre-state weight.
 - **Breaking:** Candlestick stream timestamps are raw `i64` values; liquidation events expose `product_ids()` for all affected products. Fill and position-change subscriptions no longer require authentication.
 - **Breaking:** Batch placement returns `PlaceOrdersResponse` with a result for each submitted position; missing and contradictory results are reported as unknown. Gateway cancellations are no longer marked safe to retry.
 - **Breaking:** Withdrawal v1 and v2 amounts now use `gateway::TokenAmount::from_raw`, in the underlying token's smallest units, instead of `U128X18`; wallet weights follow the `spot_leverage` option.

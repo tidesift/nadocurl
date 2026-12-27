@@ -4,22 +4,24 @@
 use std::boxed::Box;
 
 use nadocurl_types::{
-  Empty, InvalidSignatureHexError, TriggerKind, Utf8Bytes,
-  gateway::execute::CancelOrdersResponse,
+  Empty, EnvelopeError, GatewayResponse, InvalidSignatureHexError, TriggerKind, Utf8Bytes,
+  gateway::execute::PlaceOrderResponse,
   trigger::{
     CancelProductTriggerOrdersExecute, CancelTriggerOrdersExecute, ListTriggerOrdersQuery,
     ListTriggerOrdersResponse, ListTwapExecutionsQuery, ListTwapExecutionsResponse,
-    PlaceTriggerOrderExecute, TriggerCriteria, TriggerExecute, UpdateDependencyExecute,
+    PlaceTriggerOrderExecute, PlaceTriggerOrderResponse, TriggerCancelResponse, TriggerCriteria,
+    TriggerExecute, TriggerRoutingMode, UpdateDependencyExecute,
   },
 };
 use serde::Serialize;
-use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec};
+use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec, http::is_success_status};
 use vitrina::View;
 
 use crate::{
-  error::{DecodeError, EncodeError},
+  error::{ApiErrorResponse, DecodeError, EncodeError},
   http::operation::{
-    AuthRequirement, EncodedRequest, HttpOperation, decode_gateway_response, decode_gateway_void,
+    AuthRequirement, EncodedRequest, HttpOperation, decode_gateway_optional_response,
+    decode_gateway_response, decode_gateway_void, decode_nado_error,
   },
   network::EndpointService,
   rate_limit::RateLimitBucket,
@@ -77,7 +79,7 @@ impl From<PlaceTriggerOrderExecute> for PlaceTriggerOrder {
 }
 
 impl HttpOperation for PlaceTriggerOrder {
-  type Response = Empty;
+  type Response = PlaceTriggerOrderResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     let appendix = self.execute.order().appendix();
@@ -90,9 +92,47 @@ impl HttpOperation for PlaceTriggerOrder {
     }
     match (self.execute.trigger(), kind) {
       (TriggerCriteria::TimeTrigger(time), TriggerKind::Twap | TriggerKind::RandomizedTwap) => {
-        if time.interval() == 0 {
+        if !(1..=3_600).contains(&time.interval()) {
           return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-            "TWAP time_trigger interval must be greater than zero",
+            "TWAP interval must be between 1 and 3600 seconds",
+          )));
+        }
+        let count = appendix
+          .twap_params()
+          .expect("TWAP appendix has parameters")
+          .twap_times();
+        if !(1..=500).contains(&count) || u64::from(count - 1) * time.interval() > 86_400 {
+          return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+            "TWAP count or duration is out of range",
+          )));
+        }
+        let total = self.execute.order().amount().raw();
+        if let Some(amounts) = time.amounts() {
+          if amounts.len() != count as usize {
+            return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+              "TWAP amounts must match the execution count",
+            )));
+          }
+          let mut sum = 0_i128;
+          for amount in amounts {
+            let raw = amount.raw();
+            if raw == 0 || raw.signum() != total.signum() {
+              return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+                "TWAP amounts must be non-zero and have the order's sign",
+              )));
+            }
+            sum = sum.checked_add(raw).ok_or_else(|| {
+              EncodeError::InvalidParameter(Utf8Bytes::from_static("TWAP amounts overflow"))
+            })?;
+          }
+          if sum != total {
+            return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+              "TWAP amounts must sum to the order amount",
+            )));
+          }
+        } else if total % i128::from(count) != 0 {
+          return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+            "TWAP order amount must divide evenly across executions",
           )));
         }
       }
@@ -107,6 +147,21 @@ impl HttpOperation for PlaceTriggerOrder {
         )));
       }
       _ => {}
+    }
+    if matches!(
+      self.execute.routing_mode(),
+      Some(TriggerRoutingMode::OtcOnly | TriggerRoutingMode::SmartRouter)
+    ) {
+      if !matches!(self.execute.trigger(), TriggerCriteria::PriceTrigger(_))
+        || appendix.order_type().is_post_only()
+        || self.execute.borrow_margin().is_some()
+        || self.execute.spot_leverage() == Some(false)
+        || (!appendix.is_isolated() && appendix.value() != 0)
+      {
+        return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+          "routing mode is incompatible with the trigger order",
+        )));
+      }
     }
     if !self.execute.order().price_x18().is_positive() {
       return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
@@ -133,7 +188,16 @@ impl HttpOperation for PlaceTriggerOrder {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_gateway_void(status, body, codec)
+    if !is_success_status(status) {
+      return Err(decode_nado_error(status, body, codec));
+    }
+    let envelope: GatewayResponse<PlaceOrderResponse> = codec.decode_slice(body)?;
+    let id = envelope.id();
+    let data = envelope.into_data().map_err(|err| match err {
+      EnvelopeError::Api(api_err) => DecodeError::Api(ApiErrorResponse::new(status, api_err)),
+      other => DecodeError::Envelope(other),
+    })?;
+    Ok(PlaceTriggerOrderResponse::new(data.digest(), id))
   }
 }
 
@@ -153,7 +217,7 @@ impl From<CancelTriggerOrdersExecute> for CancelTriggerOrders {
 }
 
 impl HttpOperation for CancelTriggerOrders {
-  type Response = CancelOrdersResponse;
+  type Response = Option<TriggerCancelResponse>;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     let tx = self.execute.tx();
@@ -167,12 +231,17 @@ impl HttpOperation for CancelTriggerOrders {
         "cancel_trigger_orders product_ids and digests length mismatch",
       )));
     }
+    if self.execute.required_unfilled_amount().is_some() && tx.digests().len() != 1 {
+      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+        "required_unfilled_amount requires exactly one digest",
+      )));
+    }
     validate_sig(self.execute.signature())?;
     let weight = u32::try_from(tx.digests().len()).unwrap_or(u32::MAX);
     encode_trigger_execute(
       &TriggerExecute::CancelOrders(self.execute.clone()),
       weight,
-      true,
+      false,
       codec,
     )
   }
@@ -183,7 +252,7 @@ impl HttpOperation for CancelTriggerOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_gateway_response(status, body, codec)
+    decode_gateway_optional_response(status, body, codec)
   }
 }
 
@@ -203,7 +272,7 @@ impl From<CancelProductTriggerOrdersExecute> for CancelProductTriggerOrders {
 }
 
 impl HttpOperation for CancelProductTriggerOrders {
-  type Response = CancelOrdersResponse;
+  type Response = Option<TriggerCancelResponse>;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     validate_sig(self.execute.signature())?;
@@ -216,7 +285,7 @@ impl HttpOperation for CancelProductTriggerOrders {
     encode_trigger_execute(
       &TriggerExecute::CancelProductOrders(self.execute.clone()),
       weight,
-      true,
+      false,
       codec,
     )
   }
@@ -227,11 +296,11 @@ impl HttpOperation for CancelProductTriggerOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_gateway_response(status, body, codec)
+    decode_gateway_optional_response(status, body, codec)
   }
 }
 
-/// Updates or detaches a conditional trigger order's parent dependency (`POST /trigger/v1/execute`).
+/// Updates a conditional trigger order's parent dependency (`POST /trigger/v1/execute`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct UpdateTriggerDependency {
@@ -254,7 +323,7 @@ impl HttpOperation for UpdateTriggerDependency {
     encode_trigger_execute(
       &TriggerExecute::UpdateDependency(self.execute.clone()),
       1,
-      true,
+      false,
       codec,
     )
   }
