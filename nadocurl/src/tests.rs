@@ -1012,9 +1012,9 @@ mod transport_tests {
       .unwrap();
     assert!(matches!(ev4, WsSessionEvent::Ack(a) if a.id() == Some(2)));
 
-    // Private stream succeeds once authenticated.
-    let fill = WsStreamSpec::Fill(WsSubaccountStream::new(sub_addr));
-    assert_eq!(client.subscribe(fill).unwrap(), Some(3));
+    // Order updates can be subscribed after authentication.
+    let order_update = WsStreamSpec::OrderUpdate(WsSubaccountStream::new(sub_addr));
+    assert_eq!(client.subscribe(order_update).unwrap(), Some(3));
     assert!(client.next_event(None).unwrap_err().is_closed());
     client.close().unwrap();
     assert!(client.transport().closed);

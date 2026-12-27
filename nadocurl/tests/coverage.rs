@@ -38,7 +38,7 @@ use nadocurl::{
     ChainId, EvmAddress, I128X18, OrderAppendix, OrderNonce, ProductId, SequencerStatus,
     SignatureHex, Subaccount, TimestampMs, TimestampSec, Utf8Bytes,
     gateway::{
-      execute::{GatewayExecute, Order, PlaceOrderExecute},
+      execute::{GatewayExecute, Order, PlaceOrderExecute, PlaceOrderResponse},
       query::GatewayQuery,
     },
     ws::{StreamAuthenticationTx, WsProductStream, WsStreamSpec, WsSubaccountStream},
@@ -581,6 +581,10 @@ fn ws_options_deflate_subscriptions_sync_and_async_complete_coverage() {
   assert!(sync_ws.next_event(None).unwrap_err().is_protocol());
   assert!(sync_ws.next_event(None).unwrap_err().is_protocol());
   assert!(sync_ws.next_event(None).unwrap_err().is_transport());
+  assert_eq!(
+    sync_ws.next_event(None).unwrap(),
+    Some(WsSessionEvent::Disconnected)
+  );
   assert!(sync_ws.next_event(None).unwrap_err().is_closed());
   assert_eq!(sync_ws.next_timeout_delay(), None);
 
@@ -595,10 +599,6 @@ fn ws_options_deflate_subscriptions_sync_and_async_complete_coverage() {
   let mut replayed =
     SyncWsClient::connect_with_session(&replay_conn, saved_session, &WsClientOptions::mainnet())
       .unwrap();
-  assert_eq!(
-    replayed.next_event(None).unwrap(),
-    Some(WsSessionEvent::Disconnected)
-  );
   assert_eq!(
     replayed.next_event(None).unwrap(),
     Some(WsSessionEvent::Connected)
@@ -699,6 +699,10 @@ fn ws_options_deflate_subscriptions_sync_and_async_complete_coverage() {
   assert!(block_on(async_ws.next_event()).unwrap().is_push());
   assert!(block_on(async_ws.next_event()).unwrap_err().is_protocol());
   assert!(block_on(async_ws.next_event()).unwrap_err().is_transport());
+  assert_eq!(
+    block_on(async_ws.next_event()).unwrap(),
+    WsSessionEvent::Disconnected
+  );
   assert!(block_on(async_ws.next_event()).unwrap_err().is_closed());
 
   // Async heartbeat SendPing + Reconnect -> HeartbeatTimeout.
@@ -733,7 +737,8 @@ fn gateway_ws_sync_and_async_complete_coverage() {
       .with_version(GatewayWsVersion::V2)
       .with_heartbeat(no_ping_hb),
   );
-  let ok_resp = r#"{"status":"success","data":"active","id":1}"#;
+  let status_resp = r#"{"status":"success","data":"active","request_type":"query_status"}"#;
+  let place_resp = r#"{"status":"success","request_type":"execute_place_order","data":{"digest":"0x1111111111111111111111111111111111111111111111111111111111111111"}}"#;
 
   // Connect errors.
   let bad_gw_ep = WsClientOptions::mainnet().with_endpoints(
@@ -771,8 +776,8 @@ fn gateway_ws_sync_and_async_complete_coverage() {
     Ok(None),
     Ok(Some(WsFrame::Pong(vec![]))),
     Ok(Some(WsFrame::Ping(vec![4]))),
-    Ok(Some(WsFrame::Binary(ok_resp.as_bytes().to_vec()))),
-    Ok(Some(WsFrame::Text(ok_resp.to_owned()))),
+    Ok(Some(WsFrame::Binary(status_resp.as_bytes().to_vec()))),
+    Ok(Some(WsFrame::Text(place_resp.to_owned()))),
     Ok(Some(WsFrame::Binary(vec![0xff]))),
     Err(MockErr("gw read fail")),
     Ok(Some(WsFrame::Close)),
@@ -783,24 +788,42 @@ fn gateway_ws_sync_and_async_complete_coverage() {
   assert_eq!(sync_gw.send_query(GatewayQuery::Status).unwrap(), None);
   assert_eq!(sync_gw.send_execute(sample_execute()).unwrap(), None);
   assert_eq!(sync_gw.session().in_flight_count(), 2);
+  assert!(
+    sync_gw
+      .next_response::<nadocurl::types::Empty>(None)
+      .unwrap_err()
+      .is_raw_response_required()
+  );
 
   assert!(
     sync_gw
-      .next_response::<SequencerStatus>(Some(Duration::from_millis(5)))
+      .next_raw_response(Some(Duration::from_millis(5)))
       .unwrap()
       .is_none()
   );
-  let r1 = sync_gw
-    .next_response::<SequencerStatus>(None)
-    .unwrap()
-    .unwrap();
-  assert_eq!(r1.into_data().unwrap(), SequencerStatus::Active);
+  let r1 = sync_gw.next_raw_response(None).unwrap().unwrap();
+  assert_eq!(r1.request().unwrap().request_type(), Some("query_status"));
+  assert_eq!(
+    r1.decode::<SequencerStatus, _>(&DefaultJsonCodec::default())
+      .unwrap()
+      .into_data()
+      .unwrap(),
+    SequencerStatus::Active
+  );
   assert!(sync_gw.transport().sent.contains(&WsFrame::Pong(vec![4])));
-  let r2 = sync_gw
-    .next_response::<SequencerStatus>(None)
-    .unwrap()
-    .unwrap();
-  assert_eq!(r2.into_data().unwrap(), SequencerStatus::Active);
+  let r2 = sync_gw.next_raw_response(None).unwrap().unwrap();
+  assert_eq!(
+    r2.request().unwrap().request_type(),
+    Some("execute_place_order")
+  );
+  assert_eq!(
+    r2.decode::<PlaceOrderResponse, _>(&DefaultJsonCodec::default())
+      .unwrap()
+      .into_data()
+      .unwrap()
+      .digest(),
+    nadocurl::types::OrderDigest::new([0x11; 32])
+  );
   assert!(
     sync_gw
       .next_response::<SequencerStatus>(None)
@@ -831,14 +854,14 @@ fn gateway_ws_sync_and_async_complete_coverage() {
   assert!(hb_gw.flush_outbound().unwrap_err().is_heartbeat_timeout());
   let _ = hb_gw.transport_mut();
   hb_gw.close().unwrap();
-  assert!(hb_gw.into_transport().closed);
+  assert!(hb_gw.into_transport().unwrap().closed);
 
   // AsyncGatewayWsClient: all frame types, send_query, send_execute, heartbeat, close.
   let async_conn = MockWsConnector::new(vec![
     Ok(Some(WsFrame::Pong(vec![]))),
     Ok(Some(WsFrame::Ping(vec![5]))),
-    Ok(Some(WsFrame::Binary(ok_resp.as_bytes().to_vec()))),
-    Ok(Some(WsFrame::Text(ok_resp.to_owned()))),
+    Ok(Some(WsFrame::Binary(status_resp.as_bytes().to_vec()))),
+    Ok(Some(WsFrame::Text(place_resp.to_owned()))),
     Ok(Some(WsFrame::Binary(vec![0xff]))),
     Err(MockErr("async gw fail")),
     Ok(None),
@@ -860,20 +883,38 @@ fn gateway_ws_sync_and_async_complete_coverage() {
   );
   assert_eq!(async_gw.session().in_flight_count(), 2);
   block_on(async_gw.tick_timeout()).unwrap();
+  assert!(
+    block_on(async_gw.next_response::<nadocurl::types::Empty>())
+      .unwrap_err()
+      .is_raw_response_required()
+  );
+  let status = block_on(async_gw.next_raw_response()).unwrap();
   assert_eq!(
-    block_on(async_gw.next_response::<SequencerStatus>())
+    status.request().unwrap().request_type(),
+    Some("query_status")
+  );
+  assert_eq!(
+    status
+      .decode::<SequencerStatus, _>(&DefaultJsonCodec::default())
       .unwrap()
       .into_data()
       .unwrap(),
     SequencerStatus::Active
   );
   assert!(async_gw.transport().sent.contains(&WsFrame::Pong(vec![5])));
+  let placed = block_on(async_gw.next_raw_response()).unwrap();
   assert_eq!(
-    block_on(async_gw.next_response::<SequencerStatus>())
+    placed.request().unwrap().request_type(),
+    Some("execute_place_order")
+  );
+  assert_eq!(
+    placed
+      .decode::<PlaceOrderResponse, _>(&DefaultJsonCodec::default())
       .unwrap()
       .into_data()
-      .unwrap(),
-    SequencerStatus::Active
+      .unwrap()
+      .digest(),
+    nadocurl::types::OrderDigest::new([0x11; 32])
   );
   assert!(
     block_on(async_gw.next_response::<SequencerStatus>())
@@ -909,7 +950,7 @@ fn gateway_ws_sync_and_async_complete_coverage() {
   );
   let _ = ahb_gw.transport_mut();
   block_on(ahb_gw.close()).unwrap();
-  assert!(ahb_gw.into_transport().closed);
+  assert!(ahb_gw.into_transport().unwrap().closed);
   let _ = async_gw.into_transport();
   let _ = sync_gw.into_transport();
 
