@@ -9,7 +9,7 @@ use nadocurl_proto::{
       execute::{
         CancelAndPlaceExecute, CancelProductOrdersExecute, Cancellation, CancellationProducts,
         GatewayExecute, Order, PlaceOrderExecute, PlaceOrderOutcome, PlaceOrderResponse,
-        PlaceOrdersExecute,
+        PlaceOrdersExecute, PlaceOrdersResponse,
       },
       query::GatewayQuery,
     },
@@ -231,6 +231,68 @@ fn batch_keeps_caller_ids_and_missing_result_positions() {
   assert_eq!(items[1].error(), Some("rejected"));
   assert_eq!(items[2].outcome(), PlaceOrderOutcome::Unknown);
   assert!(items[2].is_missing());
+}
+
+#[test]
+fn batch_generic_projection_cannot_hide_unreported_positions() {
+  let codec = DefaultJsonCodec::default();
+  let mut session = WsGatewaySession::new(WsGatewayConfig::new());
+  session.on_connected(0);
+  let batch = PlaceOrdersExecute::new(ThinVec::from(vec![
+    place(11, I128X18::ONE),
+    place(12, I128X18::ONE),
+    place(13, I128X18::ONE),
+  ]));
+  session
+    .send_execute(GatewayExecute::PlaceOrders(batch), &codec)
+    .unwrap();
+  session.poll_outbound().unwrap();
+  let reply = session.receive_response(
+    1,
+    br#"{"status":"success","request_type":"execute_place_orders","data":{"place_orders":[{"digest":"0x1111111111111111111111111111111111111111111111111111111111111111"}]}}"#,
+    &codec,
+  );
+  assert!(reply.decode::<PlaceOrdersResponse, _>(&codec).is_err());
+  assert!(reply.clone().into_response::<Empty, _>(&codec).is_err());
+  let decoded = reply.decode_batch(&codec).unwrap().unwrap();
+  let items = decoded.place_orders();
+  assert_eq!(items.len(), 3);
+  assert_eq!(items[0].outcome(), PlaceOrderOutcome::Accepted);
+  assert_eq!(items[1].outcome(), PlaceOrderOutcome::Unknown);
+  assert_eq!(items[2].outcome(), PlaceOrderOutcome::Unknown);
+  assert!(items[1].is_missing());
+  assert!(items[2].is_missing());
+}
+
+#[test]
+fn missing_placement_data_is_not_a_successful_generic_projection() {
+  let codec = DefaultJsonCodec::default();
+  let mut session = WsGatewaySession::new(WsGatewayConfig::new());
+  session.on_connected(0);
+  session.send_execute(single(7), &codec).unwrap();
+  session.poll_outbound().unwrap();
+  let reply = session.receive_response(1, br#"{"status":"success","id":7}"#, &codec);
+  assert!(reply.decode::<Empty, _>(&codec).is_err());
+  assert_eq!(reply.raw(), br#"{"status":"success","id":7}"#);
+
+  session.send_execute(cancel(8), &codec).unwrap();
+  session.poll_outbound().unwrap();
+  let cancel_reply = session.receive_response(2, br#"{"status":"success","id":8}"#, &codec);
+  assert!(
+    cancel_reply
+      .decode::<Empty, _>(&codec)
+      .unwrap()
+      .is_success()
+  );
+
+  session.send_execute(single(9), &codec).unwrap();
+  session.poll_outbound().unwrap();
+  let refusal = session.receive_response(
+    3,
+    br#"{"status":"failure","id":9,"error":"rejected"}"#,
+    &codec,
+  );
+  assert!(refusal.decode::<Empty, _>(&codec).unwrap().is_failure());
 }
 
 #[test]
