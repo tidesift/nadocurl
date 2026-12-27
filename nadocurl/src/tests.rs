@@ -325,7 +325,7 @@ mod transport_tests {
     network::{PERMESSAGE_DEFLATE_EXTENSION, SEC_WEBSOCKET_EXTENSIONS_HEADER},
   };
   use nadocurl_types::{
-    ChainId, Empty, ErrorCode, EvmAddress, I128X18, OrderAppendix, OrderNonce, ProductId,
+    ChainId, ErrorCode, EvmAddress, I128X18, OrderAppendix, OrderDigest, OrderNonce, ProductId,
     SequencerStatus, SignatureHex, Subaccount, TimestampMs, TimestampSec, TwapAppendixParams,
     gateway::{
       execute::{GatewayExecute, Order, PlaceOrderExecute},
@@ -506,23 +506,29 @@ mod transport_tests {
     let twap_order = Order::new(
       sub,
       I128X18::from_whole(46_851),
-      I128X18::ONE,
+      I128X18::from_whole(6),
       TimestampSec::new(4_294_967_295),
       nonce,
       twap_appendix,
     );
-    let trigger_op = PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
-      ProductId::new(2),
-      twap_order,
-      TriggerCriteria::TimeTrigger(TimeTriggerCriteria::new(60)),
-      SignatureHex::from_static(VALID_SIG),
-    ));
+    let trigger_op = PlaceTriggerOrder::new(
+      PlaceTriggerOrderExecute::new(
+        ProductId::new(2),
+        twap_order,
+        TriggerCriteria::TimeTrigger(TimeTriggerCriteria::new(60)),
+        SignatureHex::from_static(VALID_SIG),
+      )
+      .with_id(100),
+    );
 
     let custom_ep = EndpointOptions::official(Environment::Testnet)
       .with_trigger_v1_url("https://trigger.custom.example/v1");
     let async_client = AsyncHttpClient::from_endpoint_options(
       &custom_ep,
-      MockHttp::new(vec![Ok(raw_response(200, br#"{"status":"success"}"#))]),
+      MockHttp::new(vec![Ok(raw_response(
+        200,
+        br#"{"status":"success","id":100,"data":{"digest":"0x1111111111111111111111111111111111111111111111111111111111111111"}}"#,
+      ))]),
     )
     .unwrap();
     assert!(
@@ -530,12 +536,11 @@ mod transport_tests {
         .unwrap_err()
         .is_encode()
     );
-    assert_eq!(
-      block_on(async_client.execute(&trigger_op))
-        .unwrap()
-        .into_body(),
-      Empty
-    );
+    let acknowledgement = block_on(async_client.execute(&trigger_op))
+      .unwrap()
+      .into_body();
+    assert_eq!(acknowledgement.digest(), OrderDigest::new([0x11; 32]));
+    assert_eq!(acknowledgement.id(), Some(100));
 
     let async_reqs = async_client.transport().take_requests();
     assert_eq!(async_reqs.len(), 1);
