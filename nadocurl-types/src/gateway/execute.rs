@@ -234,7 +234,8 @@ pub struct CancelAndPlaceExecute {
 ///
 /// The token's decimals depend on the product. For example, one USDT0 (product 0) is
 /// `1_000_000` raw units, while one wETH (product 3) is `1_000_000_000_000_000_000`.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, skip)]
 #[repr(transparent)]
 pub struct TokenAmount(u128);
 
