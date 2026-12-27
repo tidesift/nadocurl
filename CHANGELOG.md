@@ -18,6 +18,7 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Changed
 
+- **Breaking:** Batch placement returns `PlaceOrdersResponse` with a result for each submitted position; missing and contradictory results are reported as unknown. Gateway cancellations are no longer marked safe to retry.
 - **Breaking:** Withdrawal v1 and v2 amounts now use `gateway::TokenAmount::from_raw`, in the underlying token's smallest units, instead of `U128X18`; wallet weights follow the `spot_leverage` option.
 - **Breaking:** Preserve the full HTTP response (status, version, headers, and raw body on decode failure) in `nadocurl::http`:
   - `SyncHttpClient::execute`, `SyncHttpClient::execute_with_codec`, `AsyncHttpClient::execute`, and `AsyncHttpClient::execute_with_codec` now return `Result<http::Response<Op::Response>, HttpClientError<T::Error>>` (call `.into_body()` for the decoded payload).

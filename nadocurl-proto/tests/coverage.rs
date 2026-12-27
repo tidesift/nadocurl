@@ -1929,18 +1929,19 @@ mod serde_tests {
     ])));
     assert_eq!(batch.execute().orders().len(), 2);
     assert_eq!(batch.encode(&codec).unwrap().weight(), 21);
-    assert_eq!(
-      batch
-        .decode(
-          200,
-          format!(r#"{{"status":"success","data":[{{"status":"success","data":{{"digest":"{DIGEST_HEX}"}}}}]}}"#)
-            .as_bytes(),
-          &codec,
+    let results = batch
+      .decode(
+        200,
+        format!(
+          r#"{{"status":"success","data":{{"place_orders":[{{"digest":"{DIGEST_HEX}"}}]}}}}"#
         )
-        .unwrap()
-        .len(),
-      1
-    );
+        .as_bytes(),
+        &codec,
+      )
+      .unwrap();
+    assert_eq!(results.place_orders().len(), 2);
+    assert_eq!(results.place_orders()[0].digest(), Some(digest));
+    assert!(results.place_orders()[1].is_missing());
     assert!(
       PlaceOrders::new(PlaceOrdersExecute::new(ThinVec::from_slice(&[
         PlaceOrderExecute::new(pid, order, bad_sig.clone()),

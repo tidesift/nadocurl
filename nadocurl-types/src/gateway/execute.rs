@@ -7,7 +7,7 @@
 
 use std::boxed::Box;
 
-use packvec::ThinVec;
+use packvec::{ThinVec, Utf8Bytes};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use vitrina::View;
@@ -62,6 +62,13 @@ pub struct PlaceOrderExecute {
   order: Order,
   /// EIP-712 signature hex string.
   signature: SignatureHex,
+  /// Optional precomputed order digest.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  digest: Option<OrderDigest>,
   /// Optional client-assigned numeric request ID.
   #[view(option, default(value = None))]
   #[cfg_attr(
@@ -117,6 +124,90 @@ pub struct PlaceOrderResponse {
   digest: OrderDigest,
 }
 
+/// Interpretation of one position in a batch placement response.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum PlaceOrderOutcome {
+  /// The response reported a digest and no error.
+  Accepted,
+  /// The response reported an error and no digest.
+  Rejected,
+  /// The response was missing, empty, or contained both a digest and an error.
+  Unknown,
+}
+
+/// One positional result in a batch placement response.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct PlaceOrdersItemResponse {
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  digest: Option<OrderDigest>,
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  error: Option<Utf8Bytes>,
+  #[cfg_attr(feature = "serde", serde(skip))]
+  missing: bool,
+}
+
+impl PlaceOrdersItemResponse {
+  /// Returns the reported order digest, including when an error is also present.
+  pub const fn digest(&self) -> Option<OrderDigest> {
+    self.digest
+  }
+
+  /// Returns the reported error, including when a digest is also present.
+  pub fn error(&self) -> Option<&str> {
+    self.error.as_ref().map(Utf8Bytes::as_str)
+  }
+
+  /// Returns true when this position was absent from the response.
+  pub const fn is_missing(&self) -> bool {
+    self.missing
+  }
+
+  /// Classifies the reported fields without discarding contradictory data.
+  pub fn outcome(&self) -> PlaceOrderOutcome {
+    match (self.digest, self.error.as_ref()) {
+      (Some(_), None) => PlaceOrderOutcome::Accepted,
+      (None, Some(_)) => PlaceOrderOutcome::Rejected,
+      _ => PlaceOrderOutcome::Unknown,
+    }
+  }
+}
+
+/// Response data for `place_orders`, in request order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct PlaceOrdersResponse {
+  place_orders: ThinVec<PlaceOrdersItemResponse>,
+}
+
+impl PlaceOrdersResponse {
+  /// Returns every reported or reconciled position, including excess results.
+  pub fn place_orders(&self) -> &[PlaceOrdersItemResponse] {
+    self.place_orders.as_slice()
+  }
+
+  /// Adds unknown positions for requests not covered by the response.
+  pub fn reconcile(&mut self, expected: usize) {
+    if self.place_orders.len() < expected {
+      let mut positions = self.place_orders.as_slice().to_vec();
+      positions.resize_with(expected, || PlaceOrdersItemResponse {
+        digest: None,
+        error: None,
+        missing: true,
+      });
+      self.place_orders = ThinVec::from(positions);
+    }
+  }
+}
+
 /// EIP-712 signed `Cancellation` payload (`verifyingContract = endpoint_addr`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
@@ -150,6 +241,15 @@ pub struct CancelOrdersExecute {
   tx: Cancellation,
   /// EIP-712 signature hex string.
   signature: SignatureHex,
+  /// Require the order's absolute unfilled quantity to match this signed `x18` value.
+  ///
+  /// This guard applies only to a cancellation with exactly one digest.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  required_unfilled_amount: Option<I128X18>,
   /// Optional client-assigned numeric request ID echoed on Gateway WS responses.
   #[view(option, default(value = None))]
   #[cfg_attr(
@@ -218,7 +318,11 @@ pub struct CancelProductOrdersExecute {
 
 /// Atomic cancel-and-replace execute payload (`cancel_and_place`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(new(const, attrs(inline)), get(const, attrs(inline)))]
+#[view(
+  new(const, attrs(inline)),
+  with(attrs(inline)),
+  get(const, attrs(inline))
+)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct CancelAndPlaceExecute {
@@ -228,6 +332,22 @@ pub struct CancelAndPlaceExecute {
   cancel_signature: SignatureHex,
   /// Replacement order placed atomically in the same sequencer step.
   place_order: PlaceOrderExecute,
+  /// Require the cancelled order's absolute unfilled quantity to match this signed `x18` value.
+  ///
+  /// This guard applies only to a cancellation with exactly one digest.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  required_unfilled_amount: Option<I128X18>,
+  /// Abort placement if a cancellation failed or a cancelled order was partially filled.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  place_requires_unfilled: Option<bool>,
 }
 
 /// A withdrawal amount in the underlying ERC-20 token's smallest units.

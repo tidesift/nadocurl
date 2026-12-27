@@ -663,7 +663,7 @@ mod serde_tests {
       sig.clone(),
     ));
     assert_eq!(cancel.encode(&codec).unwrap().weight(), 1);
-    assert!(cancel.encode(&codec).unwrap().idempotent());
+    assert!(!cancel.encode(&codec).unwrap().idempotent());
 
     let cancel_all = CancelProductOrders::new(CancelProductOrdersExecute::new(
       CancellationProducts::new(sub, ThinVec::empty(), nonce),
