@@ -1028,7 +1028,12 @@ mod serde_alloc_tests {
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 mod serde_utils_internal_tests {
   use core::fmt;
-  use std::{collections::BTreeMap, string::String, vec, vec::Vec};
+  use std::{
+    collections::BTreeMap,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+  };
 
   use serde::{
     Deserialize, Deserializer, Serialize,
@@ -1440,6 +1445,15 @@ mod serde_utils_internal_tests {
         BufferedValue::F64(f64::NAN)
       ))
       .is_err()
+    );
+    let loss = decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+      BufferedValue::F64(1.25),
+    ))
+    .unwrap_err();
+    assert!(
+      loss
+        .to_string()
+        .contains("original precision is unavailable")
     );
     assert!(
       decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(

@@ -13,15 +13,19 @@ categories = ["api-bindings", "data-structures", "no-std"]
 [features]
 default = ["std"]
 alloc = [
+  "dep:serde_json",
   "packvec/alloc",
   "vitrina/alloc",
   "serde?/alloc",
+  "serde_json?/alloc",
 ]
 std = [
+  "dep:serde_json",
   "packvec/std",
   "vitrina/std",
   "rust_decimal/std",
   "serde?/std",
+  "serde_json?/std",
   "thiserror/std",
 ]
 serde = [
@@ -38,6 +42,7 @@ thiserror.workspace = true
 vitrina.workspace = true
 
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true, features = ["arbitrary_precision"] }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["std"] }

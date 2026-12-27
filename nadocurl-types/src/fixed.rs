@@ -55,33 +55,13 @@ impl Decimal {
     ))
   }
 
-  /// Parses an exact base-10 decimal string without silent precision rounding.
+  /// Parses plain or scientific base-10 notation without rounding.
+  ///
+  /// Fractional trailing zeroes are retained when the value fits, and removed only as needed to
+  /// represent it. Values that cannot be represented exactly are rejected.
   #[inline]
   pub fn from_str_exact(s: &str) -> Result<Self, ParseDecimalError> {
-    rust_decimal::Decimal::from_str_exact(s)
-      .map(Self)
-      .map_err(ParseDecimalError::new)
-  }
-
-  /// Parses a decimal string accepting scientific notation (for example, `"1e-5"`).
-  #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
-  #[inline]
-  pub(crate) fn from_str_or_scientific(s: &str) -> Result<Self, ParseDecimalError> {
-    rust_decimal::Decimal::from_str_exact(s)
-      .or_else(|_| rust_decimal::Decimal::from_scientific(s))
-      .map(Self)
-      .map_err(ParseDecimalError::new)
-  }
-
-  /// Parses a formatted IEEE-754 floating-point string into a [`Decimal`], rounding trailing
-  /// fractional digits beyond 28 decimal places if required.
-  #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
-  #[inline]
-  pub(crate) fn from_float_str(s: &str) -> Result<Self, ParseDecimalError> {
-    <rust_decimal::Decimal as FromStr>::from_str(s)
-      .or_else(|_| rust_decimal::Decimal::from_scientific(s))
-      .map(Self)
-      .map_err(ParseDecimalError::new)
+    parse_exact(s).map(Self).map_err(ParseDecimalError::new)
   }
 
   /// Constructs a `Decimal` from a scaled signed integer (`unscaled * 10^-decimals`).
@@ -182,6 +162,137 @@ impl Decimal {
   }
 }
 
+fn parse_exact(input: &str) -> Result<rust_decimal::Decimal, rust_decimal::Error> {
+  const MAX_MANTISSA: u128 = (1_u128 << 96) - 1;
+  const MAX_SCALE: i128 = 28;
+
+  let invalid = || rust_decimal::Error::from("invalid decimal syntax");
+  let (significand, exponent) = match input.find(['e', 'E']) {
+    Some(index) => (&input[..index], Some(&input[index + 1..])),
+    None => (input, None),
+  };
+  let (negative, significand) = match significand.as_bytes().first() {
+    Some(b'-') => (true, &significand[1..]),
+    Some(b'+') => (false, &significand[1..]),
+    _ => (false, significand),
+  };
+
+  let mut fractional_digits = 0_usize;
+  let mut digit_count = 0_usize;
+  let mut significant_digits = 0_usize;
+  let mut trailing_zeroes = 0_usize;
+  let mut point = false;
+  let mut saw_digit = false;
+  for byte in significand.bytes() {
+    match byte {
+      b'0'..=b'9' => {
+        saw_digit = true;
+        digit_count += 1;
+        fractional_digits += usize::from(point);
+        if byte != b'0' || significant_digits != 0 {
+          significant_digits += 1;
+          if byte == b'0' {
+            trailing_zeroes += 1;
+          } else {
+            trailing_zeroes = 0;
+          }
+        }
+      }
+      b'.' if !point => point = true,
+      b'_' if saw_digit => {}
+      _ => return Err(invalid()),
+    }
+  }
+  if !saw_digit {
+    return Err(invalid());
+  }
+
+  let exponent = if let Some(exponent) = exponent {
+    let (negative_exponent, digits) = match exponent.as_bytes().first() {
+      Some(b'-') => (true, &exponent[1..]),
+      Some(b'+') => (false, &exponent[1..]),
+      _ => (false, exponent),
+    };
+    if digits.is_empty() {
+      return Err(invalid());
+    }
+    let mut value = 0_i128;
+    for byte in digits.bytes() {
+      if !byte.is_ascii_digit() {
+        return Err(invalid());
+      }
+      value = value
+        .saturating_mul(10)
+        .saturating_add(i128::from(byte - b'0'));
+    }
+    if negative_exponent { -value } else { value }
+  } else {
+    0
+  };
+
+  let mut scale = (fractional_digits as i128).saturating_sub(exponent);
+  if significant_digits == 0 {
+    return Ok(rust_decimal::Decimal::from_parts(
+      0,
+      0,
+      0,
+      negative,
+      scale.clamp(0, MAX_SCALE) as u32,
+    ));
+  }
+
+  // Only trailing zeroes can be discarded without changing the value. First make the scale and
+  // significant-digit count fit, then check the 96-bit bound itself.
+  let trim = scale
+    .saturating_sub(MAX_SCALE)
+    .max((significant_digits as i128) - 29)
+    .max(0);
+  if trim > 0 && (trim > trailing_zeroes as i128 || trim > scale) {
+    return Err(rust_decimal::Error::Underflow);
+  }
+  scale -= trim;
+  let keep_digits = digit_count - trim as usize;
+  let mut seen_digits = 0_usize;
+  let mut mantissa = 0_u128;
+  for byte in significand.bytes() {
+    if byte.is_ascii_digit() {
+      if seen_digits < keep_digits {
+        mantissa = mantissa * 10 + u128::from(byte - b'0');
+      }
+      seen_digits += 1;
+    }
+  }
+  if mantissa > MAX_MANTISSA {
+    if scale <= 0 || trim == trailing_zeroes as i128 {
+      return Err(rust_decimal::Error::ExceedsMaximumPossibleValue);
+    }
+    mantissa /= 10;
+    scale -= 1;
+  }
+
+  if scale < 0 {
+    let zeroes = -scale;
+    if zeroes > MAX_SCALE {
+      return Err(rust_decimal::Error::ExceedsMaximumPossibleValue);
+    }
+    for _ in 0..zeroes {
+      if mantissa > MAX_MANTISSA / 10 {
+        return Err(rust_decimal::Error::ExceedsMaximumPossibleValue);
+      }
+      mantissa *= 10;
+    }
+    scale = 0;
+  }
+
+  Ok(rust_decimal::Decimal::from_parts(
+    mantissa as u32,
+    (mantissa >> 32) as u32,
+    (mantissa >> 64) as u32,
+    negative,
+    scale as u32,
+  ))
+}
+
 impl fmt::Display for Decimal {
   #[inline]
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -271,7 +382,22 @@ impl Sub for Decimal {
 
 #[cfg(feature = "serde")]
 const _: () = {
+  use serde::de::{Error, Visitor};
   use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+  struct DecimalVisitor;
+
+  impl Visitor<'_> for DecimalVisitor {
+    type Value = Decimal;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      formatter.write_str("a base-10 decimal string")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+      Decimal::from_str_exact(value).map_err(E::custom)
+    }
+  }
 
   impl Serialize for Decimal {
     #[inline]
@@ -289,7 +415,7 @@ const _: () = {
     where
       D: Deserializer<'de>,
     {
-      rust_decimal::serde::str::deserialize(deserializer).map(Self)
+      deserializer.deserialize_str(DecimalVisitor)
     }
   }
 };
