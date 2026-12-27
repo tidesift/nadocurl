@@ -1302,9 +1302,9 @@ mod alloc_tests {
     assert!(!WsStreamType::LatestCandlestick.requires_auth());
     assert!(!WsStreamType::FundingRate.requires_auth());
     assert!(!WsStreamType::Liquidation.requires_auth());
-    assert!(WsStreamType::Fill.requires_auth());
+    assert!(!WsStreamType::Fill.requires_auth());
     assert!(WsStreamType::OrderUpdate.requires_auth());
-    assert!(WsStreamType::PositionChange.requires_auth());
+    assert!(!WsStreamType::PositionChange.requires_auth());
     assert!(!WsStreamType::from("other_stream").requires_auth());
   }
 
@@ -1881,7 +1881,7 @@ mod alloc_tests {
         WsStreamType::Liquidation,
         false,
       ),
-      (WsStreamSpec::Fill(ss), "fill", WsStreamType::Fill, true),
+      (WsStreamSpec::Fill(ss), "fill", WsStreamType::Fill, false),
       (
         WsStreamSpec::OrderUpdate(ss),
         "order_update",
@@ -1892,7 +1892,7 @@ mod alloc_tests {
         WsStreamSpec::PositionChange(ss),
         "position_change",
         WsStreamType::PositionChange,
-        true,
+        false,
       ),
     ];
     for (spec, tag, st, needs_auth) in specs {
@@ -3590,7 +3590,7 @@ mod serde_alloc_tests {
         "liquidation",
         WsStreamType::Liquidation,
         format!(
-          r#"{{"timestamp":"100","product_id":2,"liquidatee":"{SUB_HEX}","liquidator":"{SUB_HEX}","amount":"-1","price_x18":"10","type":"liquidation"}}"#
+          r#"{{"timestamp":"100","product_ids":[2],"liquidatee":"{SUB_HEX}","liquidator":"{SUB_HEX}","amount":"-1","price":"10","type":"liquidation"}}"#
         ),
       ),
       (
@@ -3611,7 +3611,7 @@ mod serde_alloc_tests {
         "position_change",
         WsStreamType::PositionChange,
         format!(
-          r#"{{"timestamp":"100","product_id":2,"subaccount":"{SUB_HEX}","isolated":false,"reason":"fill","amount":"1","v_quote_balance":"-10","type":"position_change"}}"#
+          r#"{{"timestamp":"100","product_id":2,"subaccount":"{SUB_HEX}","isolated":false,"reason":"fill","amount":"1","v_quote_amount":"-10","type":"position_change"}}"#
         ),
       ),
     ];
@@ -3649,7 +3649,7 @@ mod serde_alloc_tests {
           assert!(t.is_taker_buyer());
         }
         WsEvent::LatestCandlestick(c) => {
-          assert_eq!(c.timestamp(), TimestampNs::new(100));
+          assert_eq!(c.timestamp(), 100);
           assert_eq!(c.product_id(), pid);
           assert_eq!(c.granularity(), CandlestickGranularity::FiveMinutes);
           assert_eq!(c.open_x18().raw(), 1);
@@ -3666,7 +3666,7 @@ mod serde_alloc_tests {
         }
         WsEvent::Liquidation(l) => {
           assert_eq!(l.timestamp(), TimestampNs::new(100));
-          assert_eq!(l.product_id(), pid);
+          assert_eq!(l.product_ids(), &[pid]);
           assert_eq!(l.liquidatee(), sub);
           assert_eq!(l.liquidator(), sub);
           assert_eq!(l.amount().raw(), -1);

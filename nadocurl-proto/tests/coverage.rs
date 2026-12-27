@@ -3081,7 +3081,7 @@ mod serde_tests {
     // Queue + remove while disconnected.
     let bbo = WsStreamSpec::BestBidOffer(WsProductStream::new(pid));
     let depth = WsStreamSpec::BookDepth(WsProductStream::new(pid));
-    let fill = WsStreamSpec::Fill(WsSubaccountStream::new(sub));
+    let order_update = WsStreamSpec::OrderUpdate(WsSubaccountStream::new(sub));
     assert_eq!(sess.unsubscribe(bbo, &codec).unwrap(), None);
     assert_eq!(sess.subscribe(bbo, &codec).unwrap(), None);
     assert_eq!(sess.unsubscribe(bbo, &codec).unwrap(), None);
@@ -3095,7 +3095,12 @@ mod serde_tests {
 
     // Duplicate subscribe -> Ok(None); private subscribe while unauth -> AuthRequired.
     assert_eq!(sess.subscribe(depth, &codec).unwrap(), None);
-    assert!(sess.subscribe(fill, &codec).unwrap_err().is_auth_required());
+    assert!(
+      sess
+        .subscribe(order_update, &codec)
+        .unwrap_err()
+        .is_auth_required()
+    );
 
     // Connected public subscribe -> Ok(Some(id)).
     let bbo_id = sess.subscribe(bbo, &codec).unwrap().unwrap();
@@ -3205,7 +3210,7 @@ mod serde_tests {
     );
     let _ = sess.poll_event();
     let _ = sess.poll_event();
-    assert!(sess.subscribe(fill, &codec).unwrap().is_some());
+    assert!(sess.subscribe(order_update, &codec).unwrap().is_some());
     let _ = sess.poll_outbound();
 
     // Ping/Pong/Tick heartbeat transitions (None -> SendPing -> Reconnect).

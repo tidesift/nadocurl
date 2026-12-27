@@ -983,9 +983,9 @@ mod serde_tests {
 
     let sub_addr = Subaccount::default_for(EvmAddress::MAINNET_ENDPOINT);
     let bbo = WsStreamSpec::BestBidOffer(WsProductStream::new(ProductId::new(2)));
-    let fill = WsStreamSpec::Fill(WsSubaccountStream::new(sub_addr));
+    let order_update = WsStreamSpec::OrderUpdate(WsSubaccountStream::new(sub_addr));
     assert_eq!(session.subscribe(bbo, &codec).unwrap(), None);
-    assert_eq!(session.subscribe(fill, &codec).unwrap(), None);
+    assert_eq!(session.subscribe(order_update, &codec).unwrap(), None);
 
     // Connect with deflate negotiated -> public stream replayed, ReauthenticationRequired emitted.
     session.on_connected(1_000, true, &codec).unwrap();
@@ -1011,7 +1011,7 @@ mod serde_tests {
       core::slice::from_ref(&bbo)
     );
 
-    // Authenticate (id = 2) -> on ACK, desired private `fill` stream auto-replays!
+    // Authenticate (id = 2) -> on ACK, desired private order update stream replays.
     let auth_id = session
       .authenticate(
         StreamAuthenticationTx::new(sub_addr, TimestampMs::new(1_797_009_500_000)),
@@ -1030,10 +1030,10 @@ mod serde_tests {
       Some(WsSessionEvent::Authenticated { .. })
     ));
     assert!(matches!(session.poll_event(), Some(WsSessionEvent::Ack(_))));
-    let WsOutbound::SendText(fill_frame) = session.poll_outbound().unwrap() else {
+    let WsOutbound::SendText(update_frame) = session.poll_outbound().unwrap() else {
       panic!("expected replayed private subscribe frame");
     };
-    assert!(fill_frame.as_str().contains(r#""type":"fill""#));
+    assert!(update_frame.as_str().contains(r#""type":"order_update""#));
 
     // Gateway Execution WS v1 sequential vs v2 concurrent dispatch.
     let mut gw_v1 =
