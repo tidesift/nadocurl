@@ -92,6 +92,11 @@ impl HttpOperation for PlaceTriggerOrder {
     }
     match (self.execute.trigger(), kind) {
       (TriggerCriteria::TimeTrigger(time), TriggerKind::Twap | TriggerKind::RandomizedTwap) => {
+        if (kind == TriggerKind::RandomizedTwap) != time.amounts().is_some() {
+          return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+            "TWAP custom amounts must match the appendix trigger kind",
+          )));
+        }
         if !(1..=3_600).contains(&time.interval()) {
           return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
             "TWAP interval must be between 1 and 3600 seconds",
@@ -155,6 +160,8 @@ impl HttpOperation for PlaceTriggerOrder {
       || appendix.order_type().is_post_only()
       || self.execute.borrow_margin().is_some()
       || self.execute.spot_leverage() == Some(false)
+      || (self.execute.spot_leverage() == Some(true)
+        && (appendix.is_isolated() || appendix.is_reduce_only()))
       || (!appendix.is_isolated() && appendix.value() != 0))
     {
       return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(

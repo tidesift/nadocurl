@@ -156,9 +156,9 @@ fn archive_match_accepts_and_preserves_an_omitted_appendix() {
   let event: MatchEvent = serde_json::from_value(wire.clone()).unwrap();
   assert_eq!(event.order().appendix(), None);
   assert_eq!(event.order().price_x18().raw(), 100);
-  assert_eq!(serde_json::to_value(&event).unwrap(), wire);
+  assert_eq!(serde_json::to_value(event).unwrap(), wire);
   wire["order"]["appendix"] = json!("1");
   let event: MatchEvent = serde_json::from_value(wire.clone()).unwrap();
   assert_eq!(event.order().appendix(), Some(OrderAppendix::from_raw(1)));
-  assert_eq!(serde_json::to_value(&event).unwrap(), wire);
+  assert_eq!(serde_json::to_value(event).unwrap(), wire);
 }

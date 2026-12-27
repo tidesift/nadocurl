@@ -68,8 +68,18 @@ fn twap(
   amount: i128,
   slices: Option<&[I128X18]>,
 ) -> PlaceTriggerOrderExecute {
+  twap_with_kind(slices.is_some(), count, interval, amount, slices)
+}
+
+fn twap_with_kind(
+  custom: bool,
+  count: u32,
+  interval: u64,
+  amount: i128,
+  slices: Option<&[I128X18]>,
+) -> PlaceTriggerOrderExecute {
   let appendix = OrderAppendix::builder()
-    .twap(false, TwapAppendixParams::new(count, 0))
+    .twap(custom, TwapAppendixParams::new(count, 0))
     .try_build()
     .unwrap();
   let mut time = TimeTriggerCriteria::new(interval);
@@ -185,6 +195,53 @@ fn price_sources_dependency_routing_and_response_are_preserved() {
 }
 
 #[test]
+fn otc_leverage_rejects_isolated_or_reduce_only_without_guessing_product_type() {
+  let plain = price_appendix();
+  let isolated = OrderAppendix::builder()
+    .trigger_kind(TriggerKind::Price)
+    .isolated_margin_x6(1)
+    .try_build()
+    .unwrap();
+  let reduce_only = OrderAppendix::builder()
+    .trigger_kind(TriggerKind::Price)
+    .reduce_only(true)
+    .try_build()
+    .unwrap();
+  for mode in [TriggerRoutingMode::OtcOnly, TriggerRoutingMode::SmartRouter] {
+    for product in [0, 2, 3] {
+      let make = |appendix| {
+        PlaceTriggerOrderExecute::new(
+          ProductId::new(product),
+          order(1, appendix),
+          TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+            PriceRequirement::OraclePriceBelow(I128X18::ONE),
+          )),
+          signature(),
+        )
+        .with_routing_mode(mode)
+      };
+      assert!(
+        PlaceTriggerOrder::new(make(plain).with_spot_leverage(true))
+          .encode(&SerdeJson)
+          .is_ok()
+      );
+      for appendix in [isolated, reduce_only] {
+        assert!(
+          PlaceTriggerOrder::new(make(appendix).with_spot_leverage(true))
+            .encode(&SerdeJson)
+            .is_err()
+        );
+        assert!(
+          PlaceTriggerOrder::new(make(appendix))
+            .encode(&SerdeJson)
+            .is_ok()
+        );
+      }
+    }
+  }
+}
+
+#[test]
 fn twap_counts_intervals_and_amounts_are_checked() {
   assert!(
     PlaceTriggerOrder::new(twap(1, 1, 1, None))
@@ -216,6 +273,16 @@ fn twap_counts_intervals_and_amounts_are_checked() {
     );
   }
   let raw = |x| I128X18::from_raw(x);
+  assert!(
+    PlaceTriggerOrder::new(twap_with_kind(false, 2, 1, 5, Some(&[raw(2), raw(3)])))
+      .encode(&SerdeJson)
+      .is_err()
+  );
+  assert!(
+    PlaceTriggerOrder::new(twap_with_kind(true, 2, 1, 4, None))
+      .encode(&SerdeJson)
+      .is_err()
+  );
   assert!(
     PlaceTriggerOrder::new(twap(2, 1, -5, Some(&[raw(-2), raw(-3)])))
       .encode(&SerdeJson)

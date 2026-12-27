@@ -3253,20 +3253,6 @@ mod serde_tests {
     assert!(sess.subscribe(order_update, &codec).unwrap().is_some());
     let _ = sess.poll_outbound();
 
-    // Ping/Pong/Tick heartbeat transitions (None -> SendPing -> Reconnect).
-    sess.on_ping(30, b"hi");
-    assert_eq!(
-      sess.poll_outbound(),
-      Some(WsOutbound::SendPong(b"hi".to_vec()))
-    );
-    sess.on_pong(40);
-    sess.on_tick(100); // 60ms elapsed < 100ms -> None
-    assert!(sess.poll_outbound().is_none());
-    sess.on_tick(140); // 100ms elapsed -> SendPing
-    assert_eq!(sess.poll_outbound(), Some(WsOutbound::SendPing));
-    sess.on_tick(195); // 55ms waiting for pong >= 50ms -> Reconnect
-    assert_eq!(sess.poll_outbound(), Some(WsOutbound::Reconnect));
-
     // Codec error & non-UTF-8 error in enqueue_command.
     assert!(
       sess
@@ -3281,10 +3267,25 @@ mod serde_tests {
         .is_encode()
     );
 
-    // Disconnect clears session state & emits Disconnected.
-    sess.on_disconnected();
+    // Ping/Pong/Tick heartbeat transitions (None -> SendPing -> Reconnect).
+    sess.on_ping(30, b"hi");
+    assert_eq!(
+      sess.poll_outbound(),
+      Some(WsOutbound::SendPong(b"hi".to_vec()))
+    );
+    sess.on_pong(40);
+    sess.on_tick(100); // 60ms elapsed < 100ms -> None
+    assert!(sess.poll_outbound().is_none());
+    sess.on_tick(140); // 100ms elapsed -> SendPing
+    assert_eq!(sess.poll_outbound(), Some(WsOutbound::SendPing));
+    sess.on_tick(195); // 55ms waiting for pong >= 50ms -> Reconnect
+    assert_eq!(sess.poll_outbound(), Some(WsOutbound::Reconnect));
+
+    // Heartbeat expiry clears session state and emits Disconnected.
     assert!(!sess.is_connected());
     assert!(sess.poll_event().unwrap().is_disconnected());
+    sess.on_disconnected();
+    assert!(sess.poll_event().is_none());
 
     // GatewayWsVersion, WsGatewayConfig, WsGatewaySession (V1 & V2 full lifecycle).
     assert_eq!(GatewayWsVersion::default(), GatewayWsVersion::V2);
