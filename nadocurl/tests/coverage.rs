@@ -545,10 +545,11 @@ fn ws_options_deflate_subscriptions_sync_and_async_complete_coverage() {
     Some(WsSessionEvent::Connected)
   );
 
-  // Private subscribe before auth returns AuthRequired.
+  // Order updates require auth; fills can be subscribed without it.
   let sub_addr = Subaccount::default_for(EvmAddress::MAINNET_ENDPOINT);
   let fill = WsStreamSpec::Fill(WsSubaccountStream::new(sub_addr));
-  assert!(sync_ws.subscribe(fill).unwrap_err().is_protocol());
+  let order_update = WsStreamSpec::OrderUpdate(WsSubaccountStream::new(sub_addr));
+  assert!(sync_ws.subscribe(order_update).unwrap_err().is_protocol());
 
   let depth_spec = WsStreamSpec::BookDepth(WsProductStream::new(ProductId::new(2)));
   assert_eq!(sync_ws.subscribe(depth_spec).unwrap(), Some(1));
@@ -589,6 +590,7 @@ fn ws_options_deflate_subscriptions_sync_and_async_complete_coverage() {
   let codec = DefaultJsonCodec::default();
   saved_session.subscribe(bbo, &codec).unwrap();
   saved_session.subscribe(fill, &codec).unwrap();
+  saved_session.subscribe(order_update, &codec).unwrap();
   let replay_conn = MockWsConnector::new(vec![Ok(None), Ok(None)]);
   let mut replayed =
     SyncWsClient::connect_with_session(&replay_conn, saved_session, &WsClientOptions::mainnet())
@@ -605,7 +607,14 @@ fn ws_options_deflate_subscriptions_sync_and_async_complete_coverage() {
     replayed.next_event(None).unwrap(),
     Some(WsSessionEvent::ReauthenticationRequired)
   );
-  assert_eq!(replayed.transport().sent.len(), 1);
+  assert_eq!(replayed.transport().sent.len(), 2);
+  assert!(
+    replayed
+      .transport()
+      .sent
+      .iter()
+      .any(|frame| { matches!(frame, WsFrame::Text(text) if text.contains("\"fill\"")) })
+  );
   // Test (Some, Some) and (None, Some) combine_timeout arms and heartbeat ping + timeout!
   let timed_conn = MockWsConnector::new(vec![Ok(None), Ok(None)]);
   let mut timed_ws = SyncWsClient::connect(&timed_conn, &WsClientOptions::mainnet()).unwrap();
@@ -653,6 +662,17 @@ fn ws_options_deflate_subscriptions_sync_and_async_complete_coverage() {
     &WsClientOptions::mainnet(),
   ))
   .unwrap();
+  let mut async_public = block_on(AsyncWsClient::connect(
+    &MockWsConnector::new(vec![]),
+    &WsClientOptions::mainnet(),
+  ))
+  .unwrap();
+  assert_eq!(block_on(async_public.subscribe(fill)).unwrap(), Some(1));
+  assert!(
+    block_on(async_public.subscribe(order_update))
+      .unwrap_err()
+      .is_protocol()
+  );
   assert_eq!(async_ws.endpoints().environment(), Environment::Mainnet);
   assert!(async_ws.next_timeout_delay().is_some());
   assert!(async_ws.session().is_connected());
