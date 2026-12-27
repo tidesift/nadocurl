@@ -772,11 +772,11 @@ pub enum WsStreamType {
   FundingRate,
   /// Public liquidation feed (`"liquidation"`).
   Liquidation,
-  /// Private subaccount fill stream (`"fill"`).
+  /// Subaccount fill stream (`"fill"`).
   Fill,
   /// Private subaccount order lifecycle stream (`"order_update"`).
   OrderUpdate,
-  /// Private subaccount position change stream (`"position_change"`).
+  /// Subaccount position change stream (`"position_change"`).
   PositionChange,
   /// Default connection stream placeholder returned by `method: "list"` (`"default"`).
   Default,
@@ -807,7 +807,7 @@ impl WsStreamType {
   /// Returns `true` if subscribing to this stream requires prior `authenticate` on the socket.
   #[inline]
   pub const fn requires_auth(&self) -> bool {
-    matches!(self, Self::Fill | Self::OrderUpdate | Self::PositionChange)
+    matches!(self, Self::OrderUpdate)
   }
 
   fn from_known_str(s: &str) -> Option<Self> {

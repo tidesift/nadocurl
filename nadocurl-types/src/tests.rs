@@ -471,7 +471,9 @@ mod alloc_tests {
     assert!(TxType::from("add_order_signer").is_add_order_signer());
     assert!(OrderUpdateReason::from("filled").is_filled());
     assert!(TriggerOrderStatus::from("waiting_price").is_waiting_price());
-    assert!(WsStreamType::Fill.requires_auth());
+    assert!(!WsStreamType::Fill.requires_auth());
+    assert!(!WsStreamType::PositionChange.requires_auth());
+    assert!(WsStreamType::OrderUpdate.requires_auth());
     assert!(!WsStreamType::BestBidOffer.requires_auth());
 
     #[cfg(target_has_atomic = "ptr")]

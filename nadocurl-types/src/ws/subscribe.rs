@@ -45,7 +45,7 @@ pub struct WsCandlestickStream {
   granularity: CandlestickGranularity,
 }
 
-/// Private subaccount stream selector shared by `fill`, `order_update`, and `position_change`.
+/// Subaccount stream selector shared by `fill`, `order_update`, and `position_change`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(
   new(const, attrs(inline)),
@@ -55,7 +55,7 @@ pub struct WsCandlestickStream {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct WsSubaccountStream {
-  /// Authenticated 32-byte subaccount to monitor.
+  /// 32-byte subaccount to monitor.
   subaccount: Subaccount,
   /// Optional product ID filter (`None` subscribes to all products for the subaccount).
   #[view(option, default(value = None))]
@@ -88,11 +88,11 @@ pub enum WsStreamSpec {
   FundingRate(WsProductStream),
   /// Public liquidation feed (`"liquidation"`).
   Liquidation(WsProductStream),
-  /// Private subaccount fills (`"fill"`; requires prior `authenticate`).
+  /// Subaccount fills (`"fill"`).
   Fill(WsSubaccountStream),
   /// Private subaccount order lifecycle updates (`"order_update"`; requires prior `authenticate`).
   OrderUpdate(WsSubaccountStream),
-  /// Private subaccount position changes (`"position_change"`; requires prior `authenticate`).
+  /// Subaccount position changes (`"position_change"`).
   PositionChange(WsSubaccountStream),
   /// Default connection stream placeholder returned by `method: "list"` (`"default"`).
   Default,
@@ -136,10 +136,7 @@ impl WsStreamSpec {
   /// Returns `true` if subscribing to this stream requires prior EIP-712 `authenticate`.
   #[inline]
   pub const fn requires_auth(&self) -> bool {
-    matches!(
-      self,
-      Self::Fill(_) | Self::OrderUpdate(_) | Self::PositionChange(_)
-    )
+    matches!(self, Self::OrderUpdate(_))
   }
 }
 
@@ -707,7 +704,7 @@ const _: () = {
 };
 
 // ---------------------------------------------------------------------------
-// Subscriptions WS Push Events (6 Public + 3 Private)
+// Subscriptions WS Push Events
 // ---------------------------------------------------------------------------
 
 /// Top-of-book push event (`"best_bid_offer"`).
@@ -784,8 +781,9 @@ pub struct WsTradeEvent {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct WsLatestCandlestickEvent {
-  /// Candle timestamp in Unix nanoseconds (quoted string).
-  timestamp: TimestampNs,
+  /// Raw candle timestamp. The venue's example and field description specify conflicting units.
+  #[cfg_attr(feature = "serde", serde(with = "candle_timestamp"))]
+  timestamp: i64,
   /// Target product identifier.
   product_id: ProductId,
   /// Candle granularity in seconds.
@@ -800,6 +798,19 @@ pub struct WsLatestCandlestickEvent {
   close_x18: I128X18,
   /// Traded base volume (`x18`).
   volume: I128X18,
+}
+
+#[cfg(feature = "serde")]
+mod candle_timestamp {
+  use serde::{Deserializer, Serializer};
+
+  pub(super) fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+    crate::utils::serde::serialize_i128_str(i128::from(*value), serializer)
+  }
+
+  pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    crate::utils::serde::deserialize_i64_str(deserializer)
+  }
 }
 
 /// Perpetual funding rate push event (`"funding_rate"`).
@@ -819,15 +830,16 @@ pub struct WsFundingRateEvent {
 }
 
 /// Public liquidation push event (`"liquidation"`).
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct WsLiquidationEvent {
   /// Event timestamp in Unix nanoseconds (quoted string).
   timestamp: TimestampNs,
-  /// Liquidated product identifier.
-  product_id: ProductId,
+  /// Product identifiers involved in the liquidation, in venue order.
+  #[view(get(const = false))]
+  product_ids: ThinVec<ProductId>,
   /// Liquidated subaccount.
   liquidatee: Subaccount,
   /// Liquidator subaccount.
@@ -835,10 +847,19 @@ pub struct WsLiquidationEvent {
   /// Signed liquidated quantity (`x18`).
   amount: I128X18,
   /// Execution price (`x18`).
-  price_x18: I128X18,
+  #[cfg_attr(feature = "serde", serde(alias = "price_x18"))]
+  price: I128X18,
 }
 
-/// Private authenticated fill push event (`"fill"`).
+impl WsLiquidationEvent {
+  /// Returns the execution price (`x18`).
+  #[inline]
+  pub const fn price_x18(&self) -> I128X18 {
+    self.price
+  }
+}
+
+/// Subaccount fill push event (`"fill"`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -888,6 +909,18 @@ pub struct WsFillEvent {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   appendix: Option<OrderAppendix>,
+  /// Client-provided order ID, when present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  id: Option<u64>,
+  /// Submission index, when present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  submission_idx: Option<u64>,
 }
 
 /// Private authenticated order lifecycle update push event (`"order_update"`).
@@ -918,9 +951,27 @@ pub struct WsOrderUpdateEvent {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   appendix: Option<OrderAppendix>,
+  /// Client-provided order ID, when present.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  id: Option<u64>,
+  /// Quantity filled in this match (`x18`), when provided.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  filled_qty: Option<I128X18>,
+  /// Execution price for this fill (`x18`), when provided.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  filled_price: Option<I128X18>,
 }
 
-/// Private authenticated position change push event (`"position_change"`).
+/// Subaccount position change push event (`"position_change"`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -946,9 +997,21 @@ pub struct WsPositionChangeEvent {
   /// Updated virtual quote balance (`x18`), when provided.
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      alias = "v_quote_balance"
+    )
   )]
-  v_quote_balance: Option<I128X18>,
+  v_quote_amount: Option<I128X18>,
+}
+
+impl WsPositionChangeEvent {
+  /// Returns the updated virtual quote balance (`x18`), when provided.
+  #[inline]
+  pub const fn v_quote_balance(&self) -> Option<I128X18> {
+    self.v_quote_amount
+  }
 }
 
 /// Discriminated real-time push event received on `/gateway/v1/subscribe`.
@@ -971,11 +1034,11 @@ pub enum WsEvent {
   FundingRate(WsFundingRateEvent),
   /// Public liquidation event (`"liquidation"`).
   Liquidation(Box<WsLiquidationEvent>),
-  /// Private fill event (`"fill"`).
+  /// Subaccount fill event (`"fill"`).
   Fill(Box<WsFillEvent>),
   /// Private order lifecycle update (`"order_update"`).
   OrderUpdate(Box<WsOrderUpdateEvent>),
-  /// Private position change event (`"position_change"`).
+  /// Subaccount position change event (`"position_change"`).
   PositionChange(Box<WsPositionChangeEvent>),
 }
 
