@@ -9,8 +9,8 @@ use std::{
 };
 
 use nadocurl_types::{
-  GatewayResponse, InvalidSignatureHexError, ProductId, SignatureHex, Subaccount, TimestampMs,
-  TimestampNs, Utf8Bytes,
+  EnvelopeError, GatewayResponse, InvalidSignatureHexError, ProductId, SignatureHex, Subaccount,
+  TimestampMs, TimestampNs, Utf8Bytes,
   gateway::{execute::GatewayExecute, query::GatewayQuery},
   ws::{
     StreamAuthenticationTx, WsAck, WsAuthRequest, WsEvent, WsGatewayRequest,
@@ -623,6 +623,9 @@ pub enum WsGatewayProjectionError {
   /// The response did not match an already handed-off request.
   #[error("response did not match a handed-off request")]
   Unmatched,
+  /// Batch responses must be decoded positionally with [`WsGatewayReply::decode_batch`].
+  #[error("batch response requires decode_batch")]
+  UseDecodeBatch,
   /// The matched response did not decode into the requested type.
   #[error("{0}")]
   Decode(#[from] DecodeError),
@@ -649,13 +652,27 @@ impl WsGatewayReply {
     &self,
     codec: &C,
   ) -> Result<GatewayResponse<T>, WsGatewayProjectionError> {
-    if self.request.is_none() {
-      return Err(WsGatewayProjectionError::Unmatched);
+    let request = self
+      .request
+      .as_ref()
+      .ok_or(WsGatewayProjectionError::Unmatched)?;
+    if request.is_batch() {
+      return Err(WsGatewayProjectionError::UseDecodeBatch);
     }
-    codec
+    let response: GatewayResponse<T> = codec
       .decode_slice(&self.raw)
       .map_err(DecodeError::from)
-      .map_err(WsGatewayProjectionError::from)
+      .map_err(WsGatewayProjectionError::from)?;
+    if response.is_success()
+      && matches!(
+        request.request_type(),
+        Some("execute_place_order" | "execute_cancel_and_place")
+      )
+      && response.data().is_none()
+    {
+      return Err(DecodeError::Envelope(EnvelopeError::MissingData).into());
+    }
+    Ok(response)
   }
 
   /// Consumes this frame and retains it in the error if the typed projection fails.
@@ -679,8 +696,11 @@ impl WsGatewayReply {
   {
     let request = self.request.as_ref().filter(|request| request.is_batch())?;
     Some((|| {
-      let mut data = self
-        .decode::<nadocurl_types::gateway::execute::PlaceOrdersResponse, _>(codec)?
+      let response: GatewayResponse<nadocurl_types::gateway::execute::PlaceOrdersResponse> = codec
+        .decode_slice(&self.raw)
+        .map_err(DecodeError::from)
+        .map_err(WsGatewayProjectionError::from)?;
+      let mut data = response
         .into_data()
         .map_err(DecodeError::from)
         .map_err(WsGatewayProjectionError::from)?;
@@ -710,8 +730,12 @@ impl WsGatewayDecodeFailure {
     &self.error
   }
 
-  /// Returns `Unknown` for a matched request whose answer failed this typed projection.
+  /// Returns `Unknown` for an unrepresentable matched answer, or `None` when the reply can still
+  /// be decoded with [`WsGatewayReply::decode_batch`].
   pub fn disposition(&self) -> Option<WsGatewayDisposition> {
+    if self.error.is_use_decode_batch() {
+      return None;
+    }
     self
       .reply
       .request
