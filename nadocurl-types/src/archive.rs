@@ -11,10 +11,7 @@ use vitrina::View;
 use crate::{
   enums::{CandlestickGranularity, TxType},
   fixed::{Decimal, I128X18},
-  gateway::{
-    execute::Order,
-    query::{PerpBalance, PerpProduct, SpotBalance, SpotProduct},
-  },
+  gateway::query::{PerpBalance, PerpProduct, SpotBalance, SpotProduct},
   ids::{
     EvmAddress, OrderAppendix, OrderDigest, OrderNonce, ProductId, SignatureHex, Subaccount,
     TimestampSec, TxHash,
@@ -224,6 +221,34 @@ pub struct IndexedTx {
   tx: Option<IndexedTxPayload>,
 }
 
+/// Order data reported by the Archive or Trigger services.
+///
+/// Historical records may omit the appendix, so this is distinct from a signable order.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct RecordedOrder {
+  /// Subaccount that placed the order.
+  sender: Subaccount,
+  /// Limit price in `x18`.
+  #[cfg_attr(feature = "serde", serde(rename = "priceX18"))]
+  price_x18: I128X18,
+  /// Signed order quantity in `x18`.
+  amount: I128X18,
+  /// Order expiration in Unix seconds.
+  expiration: TimestampSec,
+  /// Packed order nonce.
+  nonce: OrderNonce,
+  /// Encoded order appendix, when supplied by the service.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  appendix: Option<OrderAppendix>,
+}
+
 /// Executed trade match returned by Archive `matches`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
@@ -232,8 +257,8 @@ pub struct IndexedTx {
 pub struct MatchEvent {
   /// EIP-712 order digest of the matched order.
   digest: OrderDigest,
-  /// Original signed EIP-712 [`Order`].
-  order: Order,
+  /// Original order as reported by the Archive.
+  order: RecordedOrder,
   /// Signed base quantity filled in this match (`x18`).
   base_filled: I128X18,
   /// Signed quote quantity filled in this match (`x18`).

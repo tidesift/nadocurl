@@ -3271,15 +3271,15 @@ mod serde_alloc_tests {
             "dependency":{{"digest":"{DIGEST_HEX}","on_partial_fill":true}}
           }},
           "status":"waiting_price",
-          "updated_at":1700000000
+          "updated_at":1700000000000
         }}]
       }}"#
     ))
     .unwrap();
     let ltor = round_trip(&ltor);
     let info = &ltor.orders()[0];
-    assert_eq!(info.status(), &TriggerOrderStatus::WaitingPrice);
-    assert_eq!(info.updated_at(), TimestampSec::new(1_700_000_000));
+    assert_eq!(info.status().name(), Some("waiting_price"));
+    assert_eq!(info.updated_at(), Some(TimestampMs::new(1_700_000_000_000)));
     let inner = info.order();
     assert_eq!(inner.product_id(), pid);
     assert_eq!(inner.order().sender(), sub);

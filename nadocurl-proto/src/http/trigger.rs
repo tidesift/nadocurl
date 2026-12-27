@@ -151,17 +151,15 @@ impl HttpOperation for PlaceTriggerOrder {
     if matches!(
       self.execute.routing_mode(),
       Some(TriggerRoutingMode::OtcOnly | TriggerRoutingMode::SmartRouter)
-    ) {
-      if !matches!(self.execute.trigger(), TriggerCriteria::PriceTrigger(_))
-        || appendix.order_type().is_post_only()
-        || self.execute.borrow_margin().is_some()
-        || self.execute.spot_leverage() == Some(false)
-        || (!appendix.is_isolated() && appendix.value() != 0)
-      {
-        return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-          "routing mode is incompatible with the trigger order",
-        )));
-      }
+    ) && (!matches!(self.execute.trigger(), TriggerCriteria::PriceTrigger(_))
+      || appendix.order_type().is_post_only()
+      || self.execute.borrow_margin().is_some()
+      || self.execute.spot_leverage() == Some(false)
+      || (!appendix.is_isolated() && appendix.value() != 0))
+    {
+      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+        "routing mode is incompatible with the trigger order",
+      )));
     }
     if !self.execute.order().price_x18().is_positive() {
       return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(

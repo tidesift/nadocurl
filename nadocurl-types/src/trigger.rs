@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use vitrina::View;
 
 use crate::{
+  archive::RecordedOrder,
   enums::TriggerOrderStatus,
   fixed::I128X18,
   gateway::execute::{
@@ -17,6 +18,56 @@ use crate::{
   gateway::query::OpenOrder,
   ids::{OrderDigest, OrderNonce, ProductId, SignatureHex, Subaccount, TimestampMs, TimestampSec},
 };
+
+#[cfg(feature = "serde")]
+mod optional_seconds {
+  use super::TimestampSec;
+  use serde::{Deserialize, Deserializer, Serializer};
+
+  #[derive(Deserialize)]
+  struct Wire(#[serde(with = "crate::utils::serde::ts_sec_as_int")] TimestampSec);
+
+  pub(super) fn serialize<S: Serializer>(
+    value: &Option<TimestampSec>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    match value {
+      Some(value) => serializer.serialize_u64(value.as_secs()),
+      None => serializer.serialize_none(),
+    }
+  }
+
+  pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Option<TimestampSec>, D::Error> {
+    Option::<Wire>::deserialize(deserializer).map(|value| value.map(|wire| wire.0))
+  }
+}
+
+#[cfg(feature = "serde")]
+mod optional_millis {
+  use super::TimestampMs;
+  use serde::{Deserialize, Deserializer, Serializer};
+
+  #[derive(Deserialize)]
+  struct Wire(#[serde(with = "crate::utils::serde::ts_ms_as_int")] TimestampMs);
+
+  pub(super) fn serialize<S: Serializer>(
+    value: &Option<TimestampMs>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    match value {
+      Some(value) => serializer.serialize_u64(value.as_millis()),
+      None => serializer.serialize_none(),
+    }
+  }
+
+  pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Option<TimestampMs>, D::Error> {
+    Option::<Wire>::deserialize(deserializer).map(|value| value.map(|wire| wire.0))
+  }
+}
 
 /// Time-based TWAP trigger schedule inside [`TriggerCriteria::TimeTrigger`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -107,6 +158,151 @@ pub enum TriggerCriteria {
   /// Activate on a periodic TWAP schedule.
   TimeTrigger(TimeTriggerCriteria),
 }
+
+/// Historical flat price condition returned by the trigger-order list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[non_exhaustive]
+pub enum HistoricalPriceRequirement {
+  /// Oracle price at or above the given `x18` threshold.
+  PriceAbove(I128X18),
+  /// Oracle price at or below the given `x18` threshold.
+  PriceBelow(I128X18),
+  /// Last traded price at or above the given `x18` threshold.
+  LastPriceAbove(I128X18),
+  /// Last traded price at or below the given `x18` threshold.
+  LastPriceBelow(I128X18),
+  /// Midpoint price at or above the given `x18` threshold.
+  MidPriceAbove(I128X18),
+  /// Midpoint price at or below the given `x18` threshold.
+  MidPriceBelow(I128X18),
+}
+
+/// Trigger criteria as returned by history, retaining the reported wire shape.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+#[non_exhaustive]
+pub enum TriggerHistoryCriteria {
+  /// Current nested price or time-trigger criteria.
+  Nested(TriggerCriteria),
+  /// Historical flat price criteria.
+  Flat(HistoricalPriceRequirement),
+}
+
+impl TriggerHistoryCriteria {
+  /// Returns whether the recorded criteria are price-based.
+  pub const fn is_price_trigger(&self) -> bool {
+    matches!(
+      self,
+      Self::Flat(_) | Self::Nested(TriggerCriteria::PriceTrigger(_))
+    )
+  }
+}
+
+/// Status returned for a stored trigger order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)))]
+#[non_exhaustive]
+pub enum TriggerHistoryStatus {
+  /// A textual status, including names not yet known to this crate.
+  Named(Utf8Bytes),
+  /// An OTC fill awaiting resolution, with the venue's opaque deal ID.
+  OtcPendingResolution {
+    /// Venue-supplied deal identifier.
+    deal_id: Utf8Bytes,
+  },
+}
+
+impl TriggerHistoryStatus {
+  /// Returns the text of a string-valued status, if present.
+  pub fn name(&self) -> Option<&str> {
+    match self {
+      Self::Named(name) => Some(name.as_str()),
+      Self::OtcPendingResolution { .. } => None,
+    }
+  }
+
+  /// Returns the opaque deal ID when an OTC fill is awaiting resolution.
+  pub fn otc_deal_id(&self) -> Option<&str> {
+    match self {
+      Self::Named(_) => None,
+      Self::OtcPendingResolution { deal_id } => Some(deal_id.as_str()),
+    }
+  }
+}
+
+#[cfg(feature = "serde")]
+const _: () = {
+  use core::fmt;
+  use serde::{
+    Deserializer, Serializer,
+    de::{Error, MapAccess, Visitor},
+    ser::SerializeMap,
+  };
+
+  #[derive(Serialize, Deserialize)]
+  #[serde(deny_unknown_fields)]
+  struct OtcPending {
+    deal_id: Utf8Bytes,
+  }
+
+  impl Serialize for TriggerHistoryStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      match self {
+        Self::Named(name) => serializer.serialize_str(name.as_str()),
+        Self::OtcPendingResolution { deal_id } => {
+          let mut map = serializer.serialize_map(Some(1))?;
+          map.serialize_entry(
+            "otc_pending_resolution",
+            &OtcPending {
+              deal_id: deal_id.clone(),
+            },
+          )?;
+          map.end()
+        }
+      }
+    }
+  }
+
+  impl<'de> Deserialize<'de> for TriggerHistoryStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      struct StatusVisitor;
+      impl<'de> Visitor<'de> for StatusVisitor {
+        type Value = TriggerHistoryStatus;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+          formatter.write_str("a trigger status string or an otc_pending_resolution object")
+        }
+
+        fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+          Ok(TriggerHistoryStatus::Named(Utf8Bytes::copy_from_str(value)))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+          let Some(key) = map.next_key::<Utf8Bytes>()? else {
+            return Err(A::Error::custom("empty trigger status object"));
+          };
+          if key.as_str() != "otc_pending_resolution" {
+            return Err(A::Error::custom("unknown structured trigger status"));
+          }
+          let pending: OtcPending = map.next_value()?;
+          if map.next_key::<Utf8Bytes>()?.is_some() {
+            return Err(A::Error::custom("trigger status object has multiple keys"));
+          }
+          Ok(TriggerHistoryStatus::OtcPendingResolution {
+            deal_id: pending.deal_id,
+          })
+        }
+      }
+      deserializer.deserialize_any(StatusVisitor)
+    }
+  }
+};
 
 /// Venue routing policy for a price-triggered order.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
@@ -330,7 +526,11 @@ pub struct ListTriggerOrdersQuery {
   #[view(option, default(value = None))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "optional_seconds"
+    )
   )]
   max_update_time: Option<TimestampSec>,
   /// Optional digest cursor for pagination.
@@ -371,14 +571,20 @@ pub struct ListTriggerOrdersQuery {
 pub struct TriggerOrder {
   /// Target product identifier.
   product_id: ProductId,
-  /// Signed EIP-712 [`Order`].
-  order: Order,
-  /// Trigger activation criteria.
-  trigger: TriggerCriteria,
+  /// Underlying order as reported by the Trigger service.
+  order: RecordedOrder,
+  /// Trigger activation criteria in the reported historical shape.
+  trigger: TriggerHistoryCriteria,
   /// 32-byte EIP-712 order digest.
   digest: OrderDigest,
   /// Stored EIP-712 signature hex.
   signature: SignatureHex,
+  /// Whether spot leverage was enabled, when reported.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  spot_leverage: Option<bool>,
   /// Optional parent-order dependency.
   #[cfg_attr(
     feature = "serde",
@@ -396,10 +602,27 @@ pub struct TriggerOrderInfo {
   /// Trigger order specification.
   order: TriggerOrder,
   /// Current trigger lifecycle status.
-  status: TriggerOrderStatus,
-  /// Last status update timestamp in Unix seconds.
-  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::ts_sec_as_int"))]
-  updated_at: TimestampSec,
+  status: TriggerHistoryStatus,
+  /// Placement timestamp in Unix milliseconds, when reported.
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "optional_millis"
+    )
+  )]
+  placed_at: Option<TimestampMs>,
+  /// Last status update timestamp in Unix milliseconds, when reported.
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "optional_millis"
+    )
+  )]
+  updated_at: Option<TimestampMs>,
 }
 
 /// Response payload for `list_trigger_orders`.

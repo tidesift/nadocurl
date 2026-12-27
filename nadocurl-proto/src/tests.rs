@@ -459,10 +459,9 @@ mod alloc_tests {
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 mod serde_tests {
   use nadocurl_types::{
-    CandlestickGranularity, ChainId, Empty, ErrorCode, EvmAddress, I128X18, OrderAppendix,
-    OrderDigest, OrderNonce, OrderType, ProductId, ProductType, SequencerStatus, SignatureHex,
-    Subaccount, Symbol, ThinVec, TimestampMs, TimestampNs, TimestampSec, TriggerKind,
-    TwapAppendixParams,
+    CandlestickGranularity, ChainId, ErrorCode, EvmAddress, I128X18, OrderAppendix, OrderDigest,
+    OrderNonce, OrderType, ProductId, ProductType, SequencerStatus, SignatureHex, Subaccount,
+    Symbol, ThinVec, TimestampMs, TimestampNs, TimestampSec, TriggerKind, TwapAppendixParams,
     archive::{
       ArchiveProductQuery, ArchiveProductsQuery, ArchiveSnapshotsQuery, CandlesticksQuery,
       MarketSnapshotsQuery,
