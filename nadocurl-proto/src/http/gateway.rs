@@ -1,7 +1,7 @@
 //! Transport-blind Nado Gateway v1 query operations (`POST /query` and cached `/edge/query`).
 
 use nadocurl_types::{
-  SequencerStatus, Utf8Bytes,
+  ProductId, SequencerStatus, Utf8Bytes,
   gateway::query::{
     AllProducts, Contracts, DynamicFeeQuote, DynamicFeeQuoteKind, DynamicFeeQuoteQuery,
     EdgeAllProducts, FeeRates, FeeRatesQuery, GatewayQuery, HealthGroups, Insurance,
@@ -29,6 +29,7 @@ fn encode_gateway_query<C: JsonCodec>(
   weight: u32,
   codec: &C,
 ) -> Result<EncodedRequest, EncodeError> {
+  validate_gateway_query(query)?;
   let bytes = codec.encode_vec(query)?;
   Ok(EncodedRequest::new(
     EndpointService::GatewayV1,
@@ -40,6 +41,25 @@ fn encode_gateway_query<C: JsonCodec>(
     weight,
     true,
   ))
+}
+
+pub(crate) fn validate_gateway_query(query: &GatewayQuery) -> Result<(), EncodeError> {
+  if let GatewayQuery::SubaccountInfo(params) = query
+    && !params.txns_are_valid()
+  {
+    return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "subaccount_info transactions must be JSON objects",
+    )));
+  }
+  if let GatewayQuery::MaxWithdrawable(params) = query
+    && params.recipient().is_some()
+    && params.product_id() != ProductId::QUOTE
+  {
+    return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "max_withdrawable recipient requires product_id 0",
+    )));
+  }
+  Ok(())
 }
 
 /// Wraps any Gateway v1 read-only query operation to target Nado's cached low-latency Edge path
@@ -72,14 +92,22 @@ impl<O> EdgeQuery<O> {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum EdgeGatewayQueryWire<'a> {
-  CachedStatus {},
-  CachedContracts {},
-  CachedSymbols(&'a SymbolsQuery),
-  CachedAllProducts {},
-  CachedEdgeAllProducts {},
-  CachedHealthGroups {},
-  CachedNlpPoolInfo {},
-  CachedPrices(&'a MarketPricesQuery),
+  #[serde(rename = "cached_status")]
+  Status {},
+  #[serde(rename = "cached_contracts")]
+  Contracts {},
+  #[serde(rename = "cached_symbols")]
+  Symbols(&'a SymbolsQuery),
+  #[serde(rename = "cached_all_products")]
+  AllProducts {},
+  #[serde(rename = "cached_edge_all_products")]
+  EdgeAllProducts {},
+  #[serde(rename = "cached_health_groups")]
+  HealthGroups {},
+  #[serde(rename = "cached_nlp_pool_info")]
+  NlpPoolInfo {},
+  #[serde(rename = "cached_prices")]
+  Prices(&'a MarketPricesQuery),
 }
 
 impl<O: HttpOperation> HttpOperation for EdgeQuery<O> {
@@ -94,14 +122,14 @@ impl<O: HttpOperation> HttpOperation for EdgeQuery<O> {
     }
     let query: GatewayQuery = codec.decode_slice(encoded.body().as_bytes())?;
     let edge_wire = match &query {
-      GatewayQuery::Status => EdgeGatewayQueryWire::CachedStatus {},
-      GatewayQuery::Contracts => EdgeGatewayQueryWire::CachedContracts {},
-      GatewayQuery::Symbols(q) => EdgeGatewayQueryWire::CachedSymbols(q),
-      GatewayQuery::AllProducts => EdgeGatewayQueryWire::CachedAllProducts {},
-      GatewayQuery::EdgeAllProducts => EdgeGatewayQueryWire::CachedEdgeAllProducts {},
-      GatewayQuery::HealthGroups => EdgeGatewayQueryWire::CachedHealthGroups {},
-      GatewayQuery::NlpPoolInfo => EdgeGatewayQueryWire::CachedNlpPoolInfo {},
-      GatewayQuery::MarketPrices(q) => EdgeGatewayQueryWire::CachedPrices(q),
+      GatewayQuery::Status => EdgeGatewayQueryWire::Status {},
+      GatewayQuery::Contracts => EdgeGatewayQueryWire::Contracts {},
+      GatewayQuery::Symbols(q) => EdgeGatewayQueryWire::Symbols(q),
+      GatewayQuery::AllProducts => EdgeGatewayQueryWire::AllProducts {},
+      GatewayQuery::EdgeAllProducts => EdgeGatewayQueryWire::EdgeAllProducts {},
+      GatewayQuery::HealthGroups => EdgeGatewayQueryWire::HealthGroups {},
+      GatewayQuery::NlpPoolInfo => EdgeGatewayQueryWire::NlpPoolInfo {},
+      GatewayQuery::MarketPrices(q) => EdgeGatewayQueryWire::Prices(q),
       _ => {
         return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
           "Gateway query is not supported on /edge/query",
@@ -386,7 +414,7 @@ impl HttpOperation for GetOrders {
 }
 
 /// Queries unified cross-margin subaccount state (`type = "subaccount_info"`, IP weight `2`, `10`
-/// for single dry-run simulation, or `15` for multi-txn dry-run simulation).
+/// with simulation, or `15` with simulation and `pre_state=true`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 pub struct GetSubaccountInfo {
@@ -405,10 +433,10 @@ impl HttpOperation for GetSubaccountInfo {
   type Response = SubaccountInfo;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let weight = match self.query.txns().map_or(0, <[_]>::len) {
-      0 => 2,
-      1 => 10,
-      _ => 15,
+    let weight = match (self.query.txns().is_some(), self.query.pre_state()) {
+      (false, _) => 2,
+      (true, Some(true)) => 15,
+      (true, _) => 10,
     };
     encode_gateway_query(
       &GatewayQuery::SubaccountInfo(self.query.clone()),

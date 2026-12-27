@@ -42,7 +42,7 @@ thiserror.workspace = true
 vitrina.workspace = true
 
 serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true, features = ["arbitrary_precision"] }
+serde_json = { workspace = true, optional = true, features = ["arbitrary_precision", "raw_value"] }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["std"] }
