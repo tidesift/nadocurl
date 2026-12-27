@@ -486,7 +486,10 @@ impl WsSubscriptionSession {
     match self.heartbeat.tick(now_ms) {
       HeartbeatAction::None => {}
       HeartbeatAction::SendPing => self.outbound.push_back(WsOutbound::SendPing),
-      HeartbeatAction::Reconnect => self.outbound.push_back(WsOutbound::Reconnect),
+      HeartbeatAction::Reconnect => {
+        self.on_disconnected();
+        self.outbound.push_back(WsOutbound::Reconnect);
+      }
     }
   }
 }
@@ -659,10 +662,10 @@ impl WsGatewayReply {
   pub fn into_response<T: serde::de::DeserializeOwned, C: JsonCodec>(
     self,
     codec: &C,
-  ) -> Result<GatewayResponse<T>, WsGatewayDecodeFailure> {
+  ) -> Result<GatewayResponse<T>, Box<WsGatewayDecodeFailure>> {
     match self.decode(codec) {
       Ok(response) => Ok(response),
-      Err(error) => Err(WsGatewayDecodeFailure { reply: self, error }),
+      Err(error) => Err(Box::new(WsGatewayDecodeFailure { reply: self, error })),
     }
   }
 
@@ -730,8 +733,7 @@ struct PendingGatewayRequest {
 
 #[derive(serde::Deserialize)]
 struct GatewayResponseHeader {
-  #[serde(rename = "status")]
-  _status: nadocurl_types::ResponseStatus,
+  status: nadocurl_types::ResponseStatus,
   #[serde(default)]
   id: Option<u64>,
   #[serde(default)]
@@ -873,6 +875,11 @@ impl WsGatewaySession {
     self.outcomes.pop_front()
   }
 
+  /// Returns whether a connection-loss outcome is waiting to be drained.
+  pub fn has_outcomes(&self) -> bool {
+    !self.outcomes.is_empty()
+  }
+
   /// Marks the transport connected at `now_ms`, settling and clearing any old work first.
   pub fn on_connected(&mut self, now_ms: u64) {
     self.on_disconnected();
@@ -933,15 +940,16 @@ impl WsGatewaySession {
       None
     };
     let request_type = gateway_request_type(&request);
-    if correlation_id.is_none()
-      && self.pending.iter().any(|pending| {
-        pending.info.correlation_id.is_none()
-          && ((!caller_ids.is_empty() && !pending.info.caller_ids.is_empty())
-            || request_type.is_none()
-            || pending.info.request_type.is_none()
-            || pending.info.request_type == request_type)
-      })
-    {
+    if self.pending.iter().any(|pending| {
+      (correlation_id.is_none() || pending.info.correlation_id.is_none())
+        && ((correlation_id.is_none()
+          && pending.info.correlation_id.is_none()
+          && !caller_ids.is_empty()
+          && !pending.info.caller_ids.is_empty())
+          || request_type.is_none()
+          || pending.info.request_type.is_none()
+          || pending.info.request_type == request_type)
+    }) {
       return Err(WsProtocolError::AmbiguousRequest);
     }
 
@@ -1020,23 +1028,27 @@ impl WsGatewaySession {
             }
         })
       } else {
+        if header.request_type.is_none()
+          && self
+            .pending
+            .iter()
+            .filter(|pending| pending.handed_off)
+            .count()
+            != 1
+        {
+          return None;
+        }
         let mut matches = self.pending.iter().enumerate().filter(|(_, pending)| {
           pending.handed_off
+            && (self.config.version() == GatewayWsVersion::V1
+              || pending.info.correlation_id.is_none()
+              || (header.status.is_failure() && header.request_type.is_some()))
             && match header.request_type.as_ref() {
               Some(kind) => pending.info.request_type == Some(kind.as_str()),
               None => true,
             }
         });
-        let first = matches.next().and_then(|(index, pending)| {
-          if self.config.version() == GatewayWsVersion::V2
-            && header.request_type.is_none()
-            && pending.info.correlation_id.is_some()
-          {
-            None
-          } else {
-            Some(index)
-          }
-        });
+        let first = matches.next().map(|(index, _)| index);
         if matches.next().is_none() {
           first
         } else {
@@ -1071,7 +1083,7 @@ impl WsGatewaySession {
     let reply = self.receive_response(now_ms, text.as_bytes(), codec);
     reply
       .into_response(codec)
-      .map_err(|failure| WsProtocolError::GatewayResponse(Box::new(failure)))
+      .map_err(WsProtocolError::GatewayResponse)
   }
 
   /// Processes an inbound Ping frame at `now_ms`, queuing a matching Pong.
@@ -1096,7 +1108,10 @@ impl WsGatewaySession {
     match self.heartbeat.tick(now_ms) {
       HeartbeatAction::None => {}
       HeartbeatAction::SendPing => self.outbound.push_back(WsOutbound::SendPing),
-      HeartbeatAction::Reconnect => self.outbound.push_back(WsOutbound::Reconnect),
+      HeartbeatAction::Reconnect => {
+        self.on_disconnected();
+        self.outbound.push_back(WsOutbound::Reconnect);
+      }
     }
   }
 }

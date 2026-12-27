@@ -105,3 +105,29 @@ fn fill_and_position_can_be_subscribed_on_an_unauthenticated_connection() {
   assert!(next_text(&mut session).contains("\"fill\""));
   assert!(next_text(&mut session).contains("\"position_change\""));
 }
+
+#[test]
+fn heartbeat_expiry_discards_stale_subscription_commands() {
+  let codec = DefaultJsonCodec::default();
+  let heartbeat = WsSubscriptionConfig::new()
+    .heartbeat()
+    .with_ping_interval_ms(10_000)
+    .with_pong_timeout_ms(5_000);
+  let config = WsSubscriptionConfig::new()
+    .with_heartbeat(heartbeat)
+    .with_require_permessage_deflate(false);
+  let mut session = WsSubscriptionSession::new(config);
+  let sub = Subaccount::default_for(EvmAddress::MAINNET_ENDPOINT);
+  let fill = WsStreamSpec::Fill(WsSubaccountStream::new(sub));
+  session.on_connected(0, false, &codec).unwrap();
+  session.on_tick(10_000);
+  assert!(session.poll_outbound().unwrap().is_send_ping());
+  assert!(session.subscribe(fill, &codec).unwrap().is_some());
+  session.on_tick(15_000);
+  assert!(!session.is_connected());
+  assert!(session.poll_outbound().unwrap().is_reconnect());
+  assert!(session.poll_outbound().is_none());
+  session.on_connected(16_000, false, &codec).unwrap();
+  assert!(next_text(&mut session).contains("\"fill\""));
+  assert!(session.poll_outbound().is_none());
+}

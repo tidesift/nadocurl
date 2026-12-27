@@ -18,7 +18,7 @@ use nadocurl_proto::{
 
 const SIGNATURE: &str = "0x112233445566778899001122334455667788990011223344556677889900112233445566778899001122334455667788990011223344556677889900112233441b";
 
-fn place(id: u64, amount: I128X18) -> PlaceOrderExecute {
+fn place_without_id(amount: I128X18) -> PlaceOrderExecute {
   let order = Order::new(
     Subaccount::default_for(EvmAddress::MAINNET_ENDPOINT),
     I128X18::from_whole(100),
@@ -32,7 +32,10 @@ fn place(id: u64, amount: I128X18) -> PlaceOrderExecute {
     order,
     SignatureHex::from_static(SIGNATURE),
   )
-  .with_id(id)
+}
+
+fn place(id: u64, amount: I128X18) -> PlaceOrderExecute {
+  place_without_id(amount).with_id(id)
 }
 
 fn single(id: u64) -> GatewayExecute {
@@ -274,4 +277,126 @@ fn replacement_uses_nested_id_and_duplicate_batch_ids_are_refused() {
       .is_duplicate_request_id()
   );
   assert!(session.poll_outbound().is_none());
+}
+
+#[test]
+fn heartbeat_expiry_discards_unsent_frames_before_reconnect() {
+  let codec = DefaultJsonCodec::default();
+  let heartbeat = WsGatewayConfig::new()
+    .heartbeat()
+    .with_ping_interval_ms(10_000)
+    .with_pong_timeout_ms(5_000);
+  let mut session = WsGatewaySession::new(WsGatewayConfig::new().with_heartbeat(heartbeat));
+  session.on_connected(0);
+  session.send_execute(single(7), &codec).unwrap();
+  assert!(session.poll_outbound().unwrap().is_send_text());
+  session.on_tick(10_000);
+  assert!(session.poll_outbound().unwrap().is_send_ping());
+  session.send_execute(cancel(8), &codec).unwrap();
+  session.on_tick(15_000);
+  assert!(!session.is_connected());
+  assert!(
+    session
+      .send_execute(single(9), &codec)
+      .unwrap_err()
+      .is_not_connected()
+  );
+  assert!(session.poll_outbound().unwrap().is_reconnect());
+  assert!(session.poll_outbound().is_none());
+  let first = session.poll_outcome().unwrap();
+  let second = session.poll_outcome().unwrap();
+  assert_eq!(
+    (first.request().caller_ids(), first.disposition()),
+    (&[Some(7)][..], WsGatewayDisposition::Unknown)
+  );
+  assert_eq!(
+    (second.request().caller_ids(), second.disposition()),
+    (&[Some(8)][..], WsGatewayDisposition::NotSent)
+  );
+  session.on_tick(20_000);
+  assert!(session.poll_outbound().is_none());
+  assert!(session.poll_outcome().is_none());
+}
+
+#[test]
+fn tagged_and_untagged_orders_do_not_cross_match() {
+  let codec = DefaultJsonCodec::default();
+  let untagged = || GatewayExecute::PlaceOrder(Box::new(place_without_id(I128X18::ONE)));
+  let mut session = WsGatewaySession::new(WsGatewayConfig::new());
+  session.on_connected(0);
+  session.send_execute(single(7), &codec).unwrap();
+  assert!(
+    session
+      .send_execute(untagged(), &codec)
+      .unwrap_err()
+      .is_ambiguous_request()
+  );
+  assert!(
+    session
+      .send_execute(single(7), &codec)
+      .unwrap_err()
+      .is_duplicate_request_id()
+  );
+  session.poll_outbound().unwrap();
+  let missing_id_success = session.receive_response(1, br#"{"status":"success","request_type":"execute_place_order","data":{"digest":"0x1111111111111111111111111111111111111111111111111111111111111111"}}"#, &codec);
+  assert!(missing_id_success.request().is_none());
+  assert_eq!(session.in_flight_count(), 1);
+  let matched = session.receive_response(2, br#"{"status":"success","id":7,"request_type":"execute_place_order","data":{"digest":"0x1111111111111111111111111111111111111111111111111111111111111111"}}"#, &codec);
+  assert_eq!(matched.request().unwrap().caller_ids(), &[Some(7)]);
+  assert!(
+    matched
+      .decode::<PlaceOrderResponse, _>(&codec)
+      .unwrap()
+      .is_success()
+  );
+
+  session.send_execute(untagged(), &codec).unwrap();
+  assert!(
+    session
+      .send_execute(single(8), &codec)
+      .unwrap_err()
+      .is_ambiguous_request()
+  );
+  session.poll_outbound().unwrap();
+  let untagged_answer = session.receive_response(
+    3,
+    br#"{"status":"success","request_type":"execute_place_order"}"#,
+    &codec,
+  );
+  assert_eq!(untagged_answer.request().unwrap().caller_ids(), &[None]);
+
+  session.send_execute(single(9), &codec).unwrap();
+  session.poll_outbound().unwrap();
+  let rejection = session.receive_response(
+    4,
+    br#"{"status":"failure","request_type":"execute_place_order","error":"rejected"}"#,
+    &codec,
+  );
+  assert_eq!(rejection.request().unwrap().caller_ids(), &[Some(9)]);
+  assert!(rejection.decode::<Empty, _>(&codec).unwrap().is_failure());
+  assert_eq!(session.in_flight_count(), 0);
+
+  session.send_execute(single(10), &codec).unwrap();
+  session.send_execute(single(11), &codec).unwrap();
+  session.poll_outbound().unwrap();
+  session.poll_outbound().unwrap();
+  let ambiguous = session.receive_response(
+    5,
+    br#"{"status":"failure","request_type":"execute_place_order","error":"rejected"}"#,
+    &codec,
+  );
+  assert!(ambiguous.request().is_none());
+  assert_eq!(session.in_flight_count(), 2);
+  let eleven = session.receive_response(
+    6,
+    br#"{"status":"failure","id":11,"error":"rejected"}"#,
+    &codec,
+  );
+  let ten = session.receive_response(
+    7,
+    br#"{"status":"failure","id":10,"error":"rejected"}"#,
+    &codec,
+  );
+  assert_eq!(eleven.request().unwrap().caller_ids(), &[Some(11)]);
+  assert_eq!(ten.request().unwrap().caller_ids(), &[Some(10)]);
 }
