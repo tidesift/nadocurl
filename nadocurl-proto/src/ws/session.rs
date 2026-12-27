@@ -242,6 +242,7 @@ impl WsSubscriptionSession {
     deflate_negotiated: bool,
     codec: &C,
   ) -> Result<(), WsProtocolError> {
+    self.on_disconnected();
     if self.config.require_permessage_deflate() && !deflate_negotiated {
       return Err(WsProtocolError::DeflateRequired);
     }
@@ -262,7 +263,10 @@ impl WsSubscriptionSession {
       }
       let id = self.alloc_id();
       let cmd = WsSubscriptionCommand::Subscribe(WsSubscribeRequest::new(spec, id));
-      self.enqueue_command(&cmd, codec)?;
+      if let Err(error) = self.enqueue_command(&cmd, codec) {
+        self.on_disconnected();
+        return Err(error);
+      }
       self.pending.insert(id, PendingCommand::Subscribe(spec));
     }
     if needs_auth {
@@ -275,6 +279,8 @@ impl WsSubscriptionSession {
 
   /// Notifies the session that the underlying transport disconnected.
   pub fn on_disconnected(&mut self) {
+    self.outbound.clear();
+    self.pending.clear();
     if !self.connected {
       return;
     }
@@ -282,7 +288,6 @@ impl WsSubscriptionSession {
     self.authenticated = None;
     self.subscriptions.on_disconnected();
     self.book_depth_max_ts.clear();
-    self.pending.clear();
     self.events.push_back(WsSessionEvent::Disconnected);
   }
 
@@ -320,8 +325,8 @@ impl WsSubscriptionSession {
   /// Registers `spec` as desired and sends a `subscribe` frame if connected (returning `Some(id)`
   /// when sent immediately, or `None` if already desired or queued for connect).
   ///
-  /// When connected and unauthenticated, subscribing to a private stream (`fill`, `order_update`,
-  /// `position_change`) returns [`WsProtocolError::AuthRequired`].
+  /// When connected and unauthenticated, subscribing to `order_update` returns
+  /// [`WsProtocolError::AuthRequired`].
   pub fn subscribe<C: JsonCodec>(
     &mut self,
     spec: WsStreamSpec,
@@ -418,7 +423,14 @@ impl WsSubscriptionSession {
               .desired()
               .iter()
               .copied()
-              .filter(|s| s.requires_auth() && !self.subscriptions.is_confirmed(s))
+              .filter(|s| {
+                s.requires_auth()
+                  && !self.subscriptions.is_confirmed(s)
+                  && !self
+                    .pending
+                    .values()
+                    .any(|pending| matches!(pending, PendingCommand::Subscribe(spec) if spec == s))
+              })
               .collect();
             for spec in private_desired {
               let id = self.alloc_id();
