@@ -27,6 +27,8 @@ use nadocurl::{
 
 const SIGNATURE: &str = "0x112233445566778899001122334455667788990011223344556677889900112233445566778899001122334455667788990011223344556677889900112233441b";
 const REJECTION: &[u8] = br#"{"status":"failure","error":"insufficient health","error_code":2006}"#;
+const INTERNAL_ERROR: &[u8] = br#"{"status":"failure","error":"internal error","error_code":5000}"#;
+const OTHER_ERROR: &[u8] = br#"{"status":"failure","error":"unknown rejection","error_code":5001}"#;
 const ACCEPTED: &[u8] = br#"{"status":"success","data":{"digest":"0x1111111111111111111111111111111111111111111111111111111111111111"}}"#;
 
 #[derive(Debug)]
@@ -139,6 +141,9 @@ fn sync_dispositions_follow_handoff_and_preserve_response() {
 
   for (status, body, expected) in [
     (400, REJECTION, HttpDisposition::Answer),
+    (200, REJECTION, HttpDisposition::Answer),
+    (200, INTERNAL_ERROR, HttpDisposition::Unknown),
+    (200, OTHER_ERROR, HttpDisposition::Answer),
     (200, b"not-json".as_slice(), HttpDisposition::Unknown),
     (500, REJECTION, HttpDisposition::Unknown),
     (408, REJECTION, HttpDisposition::Unknown),
@@ -184,6 +189,9 @@ fn async_dispositions_follow_handoff_and_preserve_response() {
 
   for (status, body, expected) in [
     (400, REJECTION, HttpDisposition::Answer),
+    (200, REJECTION, HttpDisposition::Answer),
+    (200, INTERNAL_ERROR, HttpDisposition::Unknown),
+    (200, OTHER_ERROR, HttpDisposition::Answer),
     (200, b"not-json".as_slice(), HttpDisposition::Unknown),
     (500, REJECTION, HttpDisposition::Unknown),
   ] {

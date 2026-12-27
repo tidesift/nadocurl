@@ -78,7 +78,7 @@ impl<E> HttpClientError<E> {
           let message = api.message().to_ascii_lowercase();
           if status == 408
             || status >= 500
-            || code.is_some_and(|code| code == 408 || (500..600).contains(&code))
+            || code.is_some_and(|code| code == 408 || code == 5000 || (500..600).contains(&code))
             || message.contains("timeout")
             || message.contains("timed out")
           {
