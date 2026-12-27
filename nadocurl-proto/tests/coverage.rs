@@ -513,7 +513,6 @@ mod alloc_tests {
     assert!(SignerRole::LinkedSigner.is_linked_signer());
     assert!(SignerRole::OrderSigner.is_order_signer());
 
-    // Eip712PrimaryType all 17 variants.
     let ptypes = [
       (Eip712PrimaryType::Order, "Order", true),
       (Eip712PrimaryType::Cancellation, "Cancellation", false),
@@ -533,7 +532,6 @@ mod alloc_tests {
         false,
       ),
       (Eip712PrimaryType::TransferQuote, "TransferQuote", false),
-      (Eip712PrimaryType::TransferQuoteV2, "TransferQuoteV2", false),
       (
         Eip712PrimaryType::LiquidateSubaccount,
         "LiquidateSubaccount",
@@ -662,6 +660,7 @@ mod alloc_tests {
             ProductId::QUOTE,
             TokenAmount::from_raw(1_000_000_000_000_000_000),
             2,
+            EvmAddress::ZERO,
           ),
         )
         .unwrap(),
@@ -683,7 +682,7 @@ mod alloc_tests {
           TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
         )
         .unwrap(),
-        Eip712PrimaryType::TransferQuoteV2,
+        Eip712PrimaryType::TransferQuote,
       ),
       (
         NadoSignRequest::for_liquidate_subaccount(
@@ -834,7 +833,13 @@ mod alloc_tests {
       NadoSignRequest::for_withdraw_collateral_v2(
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, TokenAmount::from_raw(0), 2),
+        WithdrawCollateralV2::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(0),
+          2,
+          EvmAddress::ZERO
+        ),
       )
       .is_err()
     );
@@ -935,7 +940,8 @@ mod alloc_tests {
           sub,
           ProductId::QUOTE,
           TokenAmount::from_raw(1_000_000_000_000_000_000),
-          2
+          2,
+          EvmAddress::ZERO,
         ),
       )
       .is_err()
@@ -955,6 +961,7 @@ mod alloc_tests {
         ChainId::INK_MAINNET,
         owner,
         TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
+        U128X18::ZERO,
       )
       .is_err()
     );
@@ -2116,6 +2123,7 @@ mod serde_tests {
         ProductId::QUOTE,
         TokenAmount::from_raw(1_000_000_000_000_000_000),
         2,
+        EvmAddress::ZERO,
       ),
       sig.clone(),
     ));
@@ -2127,7 +2135,13 @@ mod serde_tests {
     );
     assert!(
       WithdrawCollateralV2Op::new(WithdrawCollateralV2Execute::new(
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, TokenAmount::from_raw(0), 2),
+        WithdrawCollateralV2::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(0),
+          2,
+          EvmAddress::ZERO
+        ),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2156,6 +2170,7 @@ mod serde_tests {
     let tq2 = TransferQuoteV2Op::from(TransferQuoteV2Execute::new(
       TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
       sig.clone(),
+      U128X18::ZERO,
     ));
     assert_eq!(tq2.execute().tx().nonce(), 4);
     assert_eq!(tq2.encode(&codec).unwrap().weight(), 10);
@@ -2167,6 +2182,7 @@ mod serde_tests {
       TransferQuoteV2Op::new(TransferQuoteV2Execute::new(
         TransferQuoteV2::new(sub, sub, U128X18::ZERO, 4),
         sig.clone(),
+        U128X18::ZERO,
       ))
       .encode(&codec)
       .is_err()

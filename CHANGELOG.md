@@ -18,6 +18,9 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Changed
 
+- **Breaking** `WithdrawCollateralV2::new` now requires a destination. Use `EvmAddress::ZERO` for the owner. The signed appendix is zero. Set any unsigned fee cap with `WithdrawCollateralV2Execute::with_max_fee_x18`. Both withdrawal V2 types reject unknown fields to prevent losing a misplaced fee cap.
+- **Breaking** `TransferQuoteV2` aliases `TransferQuote`. Use the `TransferQuote` variants of `Eip712PrimaryType` and `NadoSignPayload` for both versions. `sign_transfer_quote_v2` and `TransferQuoteV2Execute::new` require a final `max_fee_x18` argument outside the signed transaction. The shared transaction and V2 execute reject unknown fields.
+- **Breaking** `AddOrderSigner::signer()` and `DeleteOrderSigner::signer()` return the full 32-byte `Subaccount` field. Constructors accept an `EvmAddress` and append twelve zero bytes. Use `signer().owner()` for the address.
 - **Breaking:** Trigger price conditions and dependencies now use the nested venue shape; dependency updates take old and new digests. Trigger placement returns the digest and echoed ID, and cancellation responses retain optional details.
 - Correct Gateway query boolean and simulation transaction representations and account for simulation pre-state weight.
 - **Breaking:** Candlestick stream timestamps are raw `i64` values; liquidation events expose `product_ids()` for all affected products. Fill and position-change subscriptions no longer require authentication.

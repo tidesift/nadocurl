@@ -441,7 +441,10 @@ pub struct WithdrawCollateralExecute {
   sequencer_risk_check: Option<bool>,
 }
 
-/// EIP-712 signed `WithdrawCollateralV2` payload supporting dynamic sequencer fee caps.
+/// EIP-712 signed `WithdrawCollateralV2` payload, including the destination address.
+///
+/// The fee ceiling belongs on [`WithdrawCollateralV2Execute`]. A nonzero destination
+/// requires the subaccount owner's signature.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(
   new(const, attrs(inline)),
@@ -449,8 +452,10 @@ pub struct WithdrawCollateralExecute {
   get(const, attrs(inline))
 )]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(
+  feature = "serde",
+  serde(rename_all = "camelCase", deny_unknown_fields)
+)]
 pub struct WithdrawCollateralV2 {
   /// Subaccount withdrawing collateral.
   sender: Subaccount,
@@ -461,13 +466,30 @@ pub struct WithdrawCollateralV2 {
   /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
   nonce: u64,
-  /// Optional maximum dynamic sequencer fee (`x18`).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  max_fee: Option<U128X18>,
+  /// Address receiving the tokens. [`EvmAddress::ZERO`] sends them to the subaccount owner.
+  send_to: EvmAddress,
+  /// Reserved `uint128` field. Nado requires a signed value of zero.
+  #[view(new(init(value = 0)), skip(with))]
+  #[cfg_attr(feature = "serde", serde(with = "withdrawal_appendix"))]
+  appendix: u128,
+}
+
+#[cfg(feature = "serde")]
+mod withdrawal_appendix {
+  use serde::{Deserializer, Serializer, de::Error};
+
+  pub(super) fn serialize<S: Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {
+    crate::utils::serde::serialize_u128_str(*value, serializer)
+  }
+
+  pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u128, D::Error> {
+    match crate::utils::serde::deserialize_u128_str(deserializer)? {
+      0 => Ok(0),
+      _ => Err(D::Error::custom(
+        "withdraw_collateral_v2 appendix must be zero",
+      )),
+    }
+  }
 }
 
 /// Execute payload for `withdraw_collateral_v2`.
@@ -478,7 +500,7 @@ pub struct WithdrawCollateralV2 {
   get(const, attrs(inline))
 )]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct WithdrawCollateralV2Execute {
   /// Signed v2 withdrawal transaction.
   tx: WithdrawCollateralV2,
@@ -491,14 +513,34 @@ pub struct WithdrawCollateralV2Execute {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   spot_leverage: Option<bool>,
+  /// Unsigned fee ceiling in the product's `x18` units. Zero permits only a free withdrawal.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      deserialize_with = "withdrawal_fee"
+    )
+  )]
+  max_fee_x18: Option<U128X18>,
 }
 
-/// EIP-712 signed `TransferQuote` (v1) payload.
+#[cfg(feature = "serde")]
+fn withdrawal_fee<'de, D: serde::Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Option<U128X18>, D::Error> {
+  U128X18::deserialize(deserializer).map(Some)
+}
+
+/// EIP-712 signed `TransferQuote` payload shared by both quote transfer versions.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(
+  feature = "serde",
+  serde(rename_all = "camelCase", deny_unknown_fields)
+)]
 pub struct TransferQuote {
   /// Sending subaccount.
   sender: Subaccount,
@@ -523,45 +565,21 @@ pub struct TransferQuoteExecute {
   signature: SignatureHex,
 }
 
-/// EIP-712 signed `TransferQuoteV2` payload supporting dynamic sequencer fee caps.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(
-  new(const, attrs(inline)),
-  with(attrs(inline)),
-  get(const, attrs(inline))
-)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct TransferQuoteV2 {
-  /// Sending subaccount.
-  sender: Subaccount,
-  /// Receiving subaccount.
-  recipient: Subaccount,
-  /// Unsigned `x18` quote amount to transfer.
-  amount: U128X18,
-  /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
-  #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
-  nonce: u64,
-  /// Optional maximum dynamic sequencer fee (`x18`).
-  #[view(option, default(value = None))]
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  max_fee: Option<U128X18>,
-}
+/// The V2 execute signs the same [`TransferQuote`] transaction as V1.
+pub type TransferQuoteV2 = TransferQuote;
 
 /// Execute payload for `transfer_quote_v2`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct TransferQuoteV2Execute {
-  /// Signed v2 quote transfer transaction.
-  tx: TransferQuoteV2,
+  /// Signed quote transfer transaction.
+  tx: TransferQuote,
   /// EIP-712 signature hex string.
   signature: SignatureHex,
+  /// Required unsigned fee ceiling in USDT0 `x18`. Zero permits only a free transfer.
+  max_fee_x18: U128X18,
 }
 
 /// EIP-712 signed `LiquidateSubaccount` payload.
@@ -695,6 +713,10 @@ pub struct LinkSignerExecute {
   signature: SignatureHex,
 }
 
+const fn order_signer_bytes32(address: EvmAddress) -> Subaccount {
+  Subaccount::from_owner_and_name_bytes(address, [0; 12])
+}
+
 /// EIP-712 signed `AddOrderSigner` payload authorizing a trade-only order signer.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
@@ -704,8 +726,9 @@ pub struct LinkSignerExecute {
 pub struct AddOrderSigner {
   /// Subaccount authorizing the order signer.
   sender: Subaccount,
-  /// Trade-only signer EVM address.
-  signer: EvmAddress,
+  /// Signed `bytes32` field with the trade-only signer address in the first 20 bytes.
+  #[view(new(type = EvmAddress, fn = order_signer_bytes32))]
+  signer: Subaccount,
   /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
   nonce: u64,
@@ -732,8 +755,9 @@ pub struct AddOrderSignerExecute {
 pub struct DeleteOrderSigner {
   /// Subaccount revoking the order signer.
   sender: Subaccount,
-  /// Trade-only signer EVM address to revoke.
-  signer: EvmAddress,
+  /// Signed `bytes32` field with the trade-only signer address in the first 20 bytes.
+  #[view(new(type = EvmAddress, fn = order_signer_bytes32))]
+  signer: Subaccount,
   /// Sequential transaction nonce (`tx_nonce`, stringified `u64`).
   #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::u64_as_str"))]
   nonce: u64,

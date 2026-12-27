@@ -346,7 +346,8 @@ mod alloc_tests {
           sub,
           ProductId::QUOTE,
           TokenAmount::from_raw(1_000_000_000_000_000_000),
-          2
+          2,
+          EvmAddress::ZERO,
         ),
       )
       .is_ok()
@@ -366,6 +367,7 @@ mod alloc_tests {
         ChainId::INK_MAINNET,
         owner,
         TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
+        U128X18::ZERO,
       )
       .is_ok()
     );

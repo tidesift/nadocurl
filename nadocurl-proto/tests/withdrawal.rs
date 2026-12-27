@@ -60,7 +60,13 @@ fn raw_withdrawal_amounts_reach_signer_http_and_websocket() {
     let signer = RecordingSigner::default();
     let amount = TokenAmount::from_raw(raw);
     let v1_tx = WithdrawCollateral::new(Subaccount::ZERO, ProductId::new(product), amount, 1);
-    let v2_tx = WithdrawCollateralV2::new(Subaccount::ZERO, ProductId::new(product), amount, 1);
+    let v2_tx = WithdrawCollateralV2::new(
+      Subaccount::ZERO,
+      ProductId::new(product),
+      amount,
+      1,
+      EvmAddress::ZERO,
+    );
     let v1 =
       sign_withdraw_collateral(&signer, ChainId::INK_MAINNET, EvmAddress::ZERO, v1_tx).unwrap();
     let v2 =
@@ -142,6 +148,7 @@ fn withdrawal_v2_with_default_spot_leverage_has_weight_ten() {
     ProductId::QUOTE,
     TokenAmount::from_raw(1),
     1,
+    EvmAddress::ZERO,
   );
   let execute = WithdrawCollateralV2Execute::new(tx, signature());
   assert_eq!(
@@ -167,6 +174,7 @@ fn both_withdrawal_weights_follow_spot_leverage() {
       ProductId::QUOTE,
       TokenAmount::from_raw(1),
       1,
+      EvmAddress::ZERO,
     );
     let mut v1 = WithdrawCollateralExecute::new(tx1, signature());
     let mut v2 = WithdrawCollateralV2Execute::new(tx2, signature());
@@ -197,7 +205,13 @@ fn zero_withdrawals_are_rejected_before_signing_or_http_encoding() {
   let zero = TokenAmount::from_raw(0);
   assert!(zero.is_zero());
   let v1 = WithdrawCollateral::new(Subaccount::ZERO, ProductId::QUOTE, zero, 1);
-  let v2 = WithdrawCollateralV2::new(Subaccount::ZERO, ProductId::QUOTE, zero, 1);
+  let v2 = WithdrawCollateralV2::new(
+    Subaccount::ZERO,
+    ProductId::QUOTE,
+    zero,
+    1,
+    EvmAddress::ZERO,
+  );
   assert!(sign_withdraw_collateral(&signer, ChainId::INK_MAINNET, EvmAddress::ZERO, v1).is_err());
   assert!(
     sign_withdraw_collateral_v2(&signer, ChainId::INK_MAINNET, EvmAddress::ZERO, v2).is_err()

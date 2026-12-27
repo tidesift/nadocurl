@@ -1580,10 +1580,12 @@ mod alloc_tests {
       ProductId::QUOTE,
       TokenAmount::from_raw(1_000_000_000_000_000_000),
       2,
-    )
-    .with_max_fee(U128X18::ONE);
-    assert_eq!(wc2.max_fee(), Some(U128X18::ONE));
-    let wc2e = WithdrawCollateralV2Execute::new(wc2, sig.clone()).with_spot_leverage(false);
+      EvmAddress::ZERO,
+    );
+    let wc2e = WithdrawCollateralV2Execute::new(wc2, sig.clone())
+      .with_max_fee_x18(U128X18::ONE)
+      .with_spot_leverage(false);
+    assert_eq!(wc2e.max_fee_x18(), Some(U128X18::ONE));
     assert_eq!(wc2e.spot_leverage(), Some(false));
 
     let tq = TransferQuote::new(sub, sub, U128X18::ONE, 3);
@@ -1594,9 +1596,9 @@ mod alloc_tests {
     let tqe = TransferQuoteExecute::new(tq, sig.clone());
     assert_eq!(*tqe.tx(), tq);
 
-    let tq2 = TransferQuoteV2::new(sub, sub, U128X18::ONE, 4).with_max_fee(U128X18::ONE);
-    assert_eq!(tq2.max_fee(), Some(U128X18::ONE));
-    let tq2e = TransferQuoteV2Execute::new(tq2, sig.clone());
+    let tq2 = TransferQuoteV2::new(sub, sub, U128X18::ONE, 4);
+    let tq2e = TransferQuoteV2Execute::new(tq2, sig.clone(), U128X18::ONE);
+    assert_eq!(tq2e.max_fee_x18(), U128X18::ONE);
     assert_eq!(*tq2e.tx(), tq2);
 
     let liq = LiquidateSubaccount::new(sub, sub, pid, true, I128X18::ONE, 5);
@@ -1637,13 +1639,13 @@ mod alloc_tests {
 
     let add_os = AddOrderSigner::new(sub, addr, 9);
     assert_eq!(
-      (add_os.sender(), add_os.signer(), add_os.nonce()),
+      (add_os.sender(), add_os.signer().owner(), add_os.nonce()),
       (sub, addr, 9)
     );
     let add_ose = AddOrderSignerExecute::new(add_os, sig.clone());
     let del_os = DeleteOrderSigner::new(sub, addr, 10);
     assert_eq!(
-      (del_os.sender(), del_os.signer(), del_os.nonce()),
+      (del_os.sender(), del_os.signer().owner(), del_os.nonce()),
       (sub, addr, 10)
     );
     let del_ose = DeleteOrderSignerExecute::new(del_os, sig.clone());
@@ -2684,10 +2686,11 @@ mod serde_alloc_tests {
             ProductId::QUOTE,
             TokenAmount::from_raw(1_000_000_000_000_000_000),
             2,
-          )
-          .with_max_fee(U128X18::ONE),
+            EvmAddress::ZERO,
+          ),
           sig.clone(),
         )
+        .with_max_fee_x18(U128X18::ONE)
         .with_spot_leverage(false),
       ),
       GatewayExecute::TransferQuote(TransferQuoteExecute::new(
@@ -2695,8 +2698,9 @@ mod serde_alloc_tests {
         sig.clone(),
       )),
       GatewayExecute::TransferQuoteV2(TransferQuoteV2Execute::new(
-        TransferQuoteV2::new(sub, sub, U128X18::ONE, 4).with_max_fee(U128X18::ONE),
+        TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
         sig.clone(),
+        U128X18::ONE,
       )),
       GatewayExecute::LiquidateSubaccount(Box::new(LiquidateSubaccountExecute::new(
         LiquidateSubaccount::new(sub, sub, pid, false, I128X18::ONE, 5),

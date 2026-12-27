@@ -7,14 +7,14 @@
 use std::boxed::Box;
 
 use nadocurl_types::{
-  ChainId, EvmAddress, InvalidSignatureHexError, ProductId, SignatureHex, Utf8Bytes,
+  ChainId, EvmAddress, InvalidSignatureHexError, ProductId, SignatureHex, U128X18, Utf8Bytes,
   gateway::execute::{
     AddOrderSigner, AddOrderSignerExecute, BurnNlp, BurnNlpExecute, CancelOrdersExecute,
     CancelProductOrdersExecute, Cancellation, CancellationProducts, DeleteOrderSigner,
     DeleteOrderSignerExecute, LinkSigner, LinkSignerExecute, LiquidateSubaccount,
     LiquidateSubaccountExecute, MintNlp, MintNlpExecute, Order, PlaceOrderExecute, TransferQuote,
-    TransferQuoteExecute, TransferQuoteV2, TransferQuoteV2Execute, WithdrawCollateral,
-    WithdrawCollateralExecute, WithdrawCollateralV2, WithdrawCollateralV2Execute,
+    TransferQuoteExecute, TransferQuoteV2Execute, WithdrawCollateral, WithdrawCollateralExecute,
+    WithdrawCollateralV2, WithdrawCollateralV2Execute,
   },
   trigger::{
     DependencyUpdate, ListTriggerOrdersQuery, ListTriggerOrdersTx, UpdateDependencyExecute,
@@ -95,9 +95,6 @@ pub enum Eip712PrimaryType {
   /// `TransferQuote` (uses `endpoint_addr`).
   #[view(str = "TransferQuote")]
   TransferQuote,
-  /// `TransferQuoteV2` (uses `endpoint_addr`).
-  #[view(str = "TransferQuoteV2")]
-  TransferQuoteV2,
   /// `LiquidateSubaccount` (uses `endpoint_addr`).
   #[view(str = "LiquidateSubaccount")]
   LiquidateSubaccount,
@@ -231,10 +228,8 @@ pub enum NadoSignPayload {
   WithdrawCollateral(Box<WithdrawCollateral>),
   /// Collateral withdrawal v2 (`WithdrawCollateralV2`).
   WithdrawCollateralV2(Box<WithdrawCollateralV2>),
-  /// Quote transfer v1 (`TransferQuote`).
+  /// Quote transfer v1 or v2 (`TransferQuote`).
   TransferQuote(Box<TransferQuote>),
-  /// Quote transfer v2 (`TransferQuoteV2`).
-  TransferQuoteV2(Box<TransferQuoteV2>),
   /// Subaccount liquidation (`LiquidateSubaccount`).
   LiquidateSubaccount(Box<LiquidateSubaccount>),
   /// NLP vault mint (`MintNlp`).
@@ -266,7 +261,6 @@ impl NadoSignPayload {
       Self::WithdrawCollateral(_) => Eip712PrimaryType::WithdrawCollateral,
       Self::WithdrawCollateralV2(_) => Eip712PrimaryType::WithdrawCollateralV2,
       Self::TransferQuote(_) => Eip712PrimaryType::TransferQuote,
-      Self::TransferQuoteV2(_) => Eip712PrimaryType::TransferQuoteV2,
       Self::LiquidateSubaccount(_) => Eip712PrimaryType::LiquidateSubaccount,
       Self::MintNlp(_) => Eip712PrimaryType::MintNlp,
       Self::BurnNlp(_) => Eip712PrimaryType::BurnNlp,
@@ -388,21 +382,13 @@ impl NadoSignRequest {
     })
   }
 
-  /// Validates and constructs a `TransferQuoteV2` signing request against `endpoint_addr`.
+  /// Constructs the same `TransferQuote` signing request as V1, excluding the V2 fee ceiling.
   pub fn for_transfer_quote_v2(
     chain_id: ChainId,
     endpoint_addr: EvmAddress,
-    tx: TransferQuoteV2,
+    tx: TransferQuote,
   ) -> Result<Self, SigningError> {
-    if tx.amount().is_zero() {
-      return Err(SigningError::InvalidParameter(Utf8Bytes::from_static(
-        "transfer_quote_v2 amount must be non-zero",
-      )));
-    }
-    Ok(Self {
-      domain: Eip712Domain::for_endpoint(chain_id, endpoint_addr),
-      payload: NadoSignPayload::TransferQuoteV2(Box::new(tx)),
-    })
+    Self::for_transfer_quote(chain_id, endpoint_addr, tx)
   }
 
   /// Validates and constructs a `LiquidateSubaccount` signing request against `endpoint_addr`.
@@ -646,6 +632,9 @@ pub fn sign_withdraw_collateral<S: NadoSigner + ?Sized>(
 }
 
 /// Validates, signs, and builds a [`WithdrawCollateralV2Execute`] against `endpoint_addr`.
+///
+/// Supply the subaccount owner's signer when `tx.send_to()` is nonzero. Set any fee ceiling
+/// with [`WithdrawCollateralV2Execute::with_max_fee_x18`] on the returned execute.
 pub fn sign_withdraw_collateral_v2<S: NadoSigner + ?Sized>(
   signer: &S,
   chain_id: ChainId,
@@ -669,16 +658,17 @@ pub fn sign_transfer_quote<S: NadoSigner + ?Sized>(
   Ok(TransferQuoteExecute::new(tx, sig))
 }
 
-/// Validates, signs, and builds a [`TransferQuoteV2Execute`] against `endpoint_addr`.
+/// Signs [`TransferQuote`] against `endpoint_addr` and attaches the unsigned V2 fee ceiling.
 pub fn sign_transfer_quote_v2<S: NadoSigner + ?Sized>(
   signer: &S,
   chain_id: ChainId,
   endpoint_addr: EvmAddress,
-  tx: TransferQuoteV2,
+  tx: TransferQuote,
+  max_fee_x18: U128X18,
 ) -> Result<TransferQuoteV2Execute, SigningError> {
   let req = NadoSignRequest::for_transfer_quote_v2(chain_id, endpoint_addr, tx)?;
   let sig = sign_checked(signer, &req)?;
-  Ok(TransferQuoteV2Execute::new(tx, sig))
+  Ok(TransferQuoteV2Execute::new(tx, sig, max_fee_x18))
 }
 
 /// Validates, signs, and builds a [`LiquidateSubaccountExecute`] against `endpoint_addr`.
