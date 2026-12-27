@@ -83,8 +83,8 @@ pub use ws::{BookApplyOutcome, L2BookState};
 )]
 pub use ws::{
   GatewayWsVersion, WsGatewayConfig, WsGatewayDecodeFailure, WsGatewayDisposition,
-  WsGatewayOutcome, WsGatewayReply, WsGatewayRequestInfo, WsGatewaySession, WsOutbound,
-  WsSessionEvent, WsSubscriptionConfig, WsSubscriptionSession,
+  WsGatewayOutcome, WsGatewayProjectionError, WsGatewayReply, WsGatewayRequestInfo,
+  WsGatewaySession, WsOutbound, WsSessionEvent, WsSubscriptionConfig, WsSubscriptionSession,
 };
 
 #[cfg(test)]

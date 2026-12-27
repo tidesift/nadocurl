@@ -107,6 +107,8 @@ fn responses_match_only_handed_off_requests_before_typed_projection() {
   assert!(session.poll_outbound().unwrap().is_send_text());
   let early = session.receive_response(1, br#"{"status":"success","id":8,"data":{}}"#, &codec);
   assert!(early.request().is_none());
+  assert!(early.decode::<Empty, _>(&codec).unwrap_err().is_unmatched());
+  assert_eq!(early.raw(), br#"{"status":"success","id":8,"data":{}}"#);
   assert_eq!(session.in_flight_count(), 2);
   assert!(session.poll_outbound().unwrap().is_send_text());
   let stray = session.receive_response(2, br#"{"status":"success","id":99}"#, &codec);
@@ -150,6 +152,15 @@ fn v1_retains_id_and_untagged_queries_are_unambiguous() {
       .unwrap_err()
       .is_sequential_request_in_flight()
   );
+  let early = v1
+    .decode_response::<Empty, _>(1, r#"{"status":"success"}"#, &codec)
+    .unwrap_err();
+  let nadocurl_proto::WsProtocolError::GatewayResponse(early) = early else {
+    panic!("expected unmatched response with raw bytes");
+  };
+  assert!(early.error().is_unmatched());
+  assert_eq!(early.reply().raw(), br#"{"status":"success"}"#);
+  assert_eq!(v1.in_flight_count(), 1);
   v1.poll_outbound().unwrap();
   let reply = v1.receive_response(1, br#"{"status":"failure","error":"rejected"}"#, &codec);
   assert_eq!(reply.request().unwrap().caller_ids(), &[Some(7)]);

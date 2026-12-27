@@ -24,6 +24,6 @@ pub use book::{BookApplyOutcome, L2BookState};
 )]
 pub use session::{
   GatewayWsVersion, WsGatewayConfig, WsGatewayDecodeFailure, WsGatewayDisposition,
-  WsGatewayOutcome, WsGatewayReply, WsGatewayRequestInfo, WsGatewaySession, WsOutbound,
-  WsSessionEvent, WsSubscriptionConfig, WsSubscriptionSession,
+  WsGatewayOutcome, WsGatewayProjectionError, WsGatewayReply, WsGatewayRequestInfo,
+  WsGatewaySession, WsOutbound, WsSessionEvent, WsSubscriptionConfig, WsSubscriptionSession,
 };

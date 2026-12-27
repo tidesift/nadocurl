@@ -612,6 +612,19 @@ pub struct WsGatewayReply {
   raw: Vec<u8>,
 }
 
+/// Why a raw Gateway frame could not be projected as a typed answer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error, View)]
+#[view(is(attrs(inline)))]
+#[non_exhaustive]
+pub enum WsGatewayProjectionError {
+  /// The response did not match an already handed-off request.
+  #[error("response did not match a handed-off request")]
+  Unmatched,
+  /// The matched response did not decode into the requested type.
+  #[error("{0}")]
+  Decode(#[from] DecodeError),
+}
+
 impl WsGatewayReply {
   /// Returns the ID found in the response envelope, if it could be decoded.
   pub const fn id(&self) -> Option<u64> {
@@ -632,8 +645,25 @@ impl WsGatewayReply {
   pub fn decode<T: serde::de::DeserializeOwned, C: JsonCodec>(
     &self,
     codec: &C,
-  ) -> Result<GatewayResponse<T>, DecodeError> {
-    codec.decode_slice(&self.raw).map_err(DecodeError::from)
+  ) -> Result<GatewayResponse<T>, WsGatewayProjectionError> {
+    if self.request.is_none() {
+      return Err(WsGatewayProjectionError::Unmatched);
+    }
+    codec
+      .decode_slice(&self.raw)
+      .map_err(DecodeError::from)
+      .map_err(WsGatewayProjectionError::from)
+  }
+
+  /// Consumes this frame and retains it in the error if the typed projection fails.
+  pub fn into_response<T: serde::de::DeserializeOwned, C: JsonCodec>(
+    self,
+    codec: &C,
+  ) -> Result<GatewayResponse<T>, WsGatewayDecodeFailure> {
+    match self.decode(codec) {
+      Ok(response) => Ok(response),
+      Err(error) => Err(WsGatewayDecodeFailure { reply: self, error }),
+    }
   }
 
   /// Decodes a matched placement batch and marks missing tail positions unresolved.
@@ -642,13 +672,15 @@ impl WsGatewayReply {
   pub fn decode_batch<C: JsonCodec>(
     &self,
     codec: &C,
-  ) -> Option<Result<nadocurl_types::gateway::execute::PlaceOrdersResponse, DecodeError>> {
+  ) -> Option<Result<nadocurl_types::gateway::execute::PlaceOrdersResponse, WsGatewayProjectionError>>
+  {
     let request = self.request.as_ref().filter(|request| request.is_batch())?;
     Some((|| {
       let mut data = self
         .decode::<nadocurl_types::gateway::execute::PlaceOrdersResponse, _>(codec)?
         .into_data()
-        .map_err(DecodeError::from)?;
+        .map_err(DecodeError::from)
+        .map_err(WsGatewayProjectionError::from)?;
       data.reconcile(request.caller_ids.len());
       Ok(data)
     })())
@@ -661,7 +693,7 @@ impl WsGatewayReply {
 pub struct WsGatewayDecodeFailure {
   reply: WsGatewayReply,
   #[source]
-  error: DecodeError,
+  error: WsGatewayProjectionError,
 }
 
 impl WsGatewayDecodeFailure {
@@ -671,7 +703,7 @@ impl WsGatewayDecodeFailure {
   }
 
   /// Returns the typed decoding error.
-  pub const fn error(&self) -> &DecodeError {
+  pub const fn error(&self) -> &WsGatewayProjectionError {
     &self.error
   }
 
@@ -685,7 +717,7 @@ impl WsGatewayDecodeFailure {
   }
 
   /// Consumes the failure, returning its original frame and decoding error.
-  pub fn into_parts(self) -> (WsGatewayReply, DecodeError) {
+  pub fn into_parts(self) -> (WsGatewayReply, WsGatewayProjectionError) {
     (self.reply, self.error)
   }
 }
@@ -1037,9 +1069,9 @@ impl WsGatewaySession {
     C: JsonCodec,
   {
     let reply = self.receive_response(now_ms, text.as_bytes(), codec);
-    reply.decode(codec).map_err(|error| {
-      WsProtocolError::GatewayResponse(Box::new(WsGatewayDecodeFailure { reply, error }))
-    })
+    reply
+      .into_response(codec)
+      .map_err(|failure| WsProtocolError::GatewayResponse(Box::new(failure)))
   }
 
   /// Processes an inbound Ping frame at `now_ms`, queuing a matching Pong.
