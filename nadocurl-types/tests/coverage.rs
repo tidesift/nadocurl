@@ -1007,7 +1007,7 @@ mod alloc_tests {
         CancelOrdersExecute, CancelProductOrdersExecute, Cancellation, CancellationProducts,
         DeleteOrderSigner, DeleteOrderSignerExecute, GatewayExecute, LinkSigner, LinkSignerExecute,
         LiquidateSubaccount, LiquidateSubaccountExecute, MintNlp, MintNlpExecute, Order,
-        OrderSignerExecute, PlaceOrderExecute, PlaceOrderResponse, PlaceOrdersExecute,
+        OrderSignerExecute, PlaceOrderExecute, PlaceOrderResponse, PlaceOrdersExecute, TokenAmount,
         TransferQuote, TransferQuoteExecute, TransferQuoteV2, TransferQuoteV2Execute,
         WithdrawCollateral, WithdrawCollateralExecute, WithdrawCollateralV2,
         WithdrawCollateralV2Execute,
@@ -1015,8 +1015,8 @@ mod alloc_tests {
     },
     trigger::{
       DependencyUpdate, ListTriggerOrdersQuery, ListTriggerOrdersTx, ListTwapExecutionsQuery,
-      PlaceTriggerOrderExecute, TimeTriggerCriteria, TriggerCriteria, TriggerDependency,
-      TriggerExecute, UpdateDependencyExecute,
+      PlaceTriggerOrderExecute, PriceRequirement, PriceTriggerCriteria, TimeTriggerCriteria,
+      TriggerCriteria, TriggerDependency, TriggerExecute, UpdateDependencyExecute,
     },
     ws::{
       StreamAuthenticationTx, WsAck, WsAuthRequest, WsCandlestickStream, WsGatewayRequest,
@@ -1302,9 +1302,9 @@ mod alloc_tests {
     assert!(!WsStreamType::LatestCandlestick.requires_auth());
     assert!(!WsStreamType::FundingRate.requires_auth());
     assert!(!WsStreamType::Liquidation.requires_auth());
-    assert!(WsStreamType::Fill.requires_auth());
+    assert!(!WsStreamType::Fill.requires_auth());
     assert!(WsStreamType::OrderUpdate.requires_auth());
-    assert!(WsStreamType::PositionChange.requires_auth());
+    assert!(!WsStreamType::PositionChange.requires_auth());
     assert!(!WsStreamType::from("other_stream").requires_auth());
   }
 
@@ -1552,10 +1552,20 @@ mod alloc_tests {
     assert_eq!(cap.cancel_signature(), &sig);
     assert_eq!(cap.place_order(), &place);
 
-    let wc = WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1);
+    let wc = WithdrawCollateral::new(
+      sub,
+      ProductId::QUOTE,
+      TokenAmount::from_raw(1_000_000_000_000_000_000),
+      1,
+    );
     assert_eq!(
       (wc.sender(), wc.product_id(), wc.amount(), wc.nonce()),
-      (sub, ProductId::QUOTE, U128X18::ONE, 1)
+      (
+        sub,
+        ProductId::QUOTE,
+        TokenAmount::from_raw(1_000_000_000_000_000_000),
+        1
+      )
     );
     let wce = WithdrawCollateralExecute::new(wc, sig.clone())
       .with_spot_leverage(true)
@@ -1565,10 +1575,17 @@ mod alloc_tests {
       (Some(true), Some(false))
     );
 
-    let wc2 =
-      WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2).with_max_fee(U128X18::ONE);
-    assert_eq!(wc2.max_fee(), Some(U128X18::ONE));
-    let wc2e = WithdrawCollateralV2Execute::new(wc2, sig.clone()).with_spot_leverage(false);
+    let wc2 = WithdrawCollateralV2::new(
+      sub,
+      ProductId::QUOTE,
+      TokenAmount::from_raw(1_000_000_000_000_000_000),
+      2,
+      EvmAddress::ZERO,
+    );
+    let wc2e = WithdrawCollateralV2Execute::new(wc2, sig.clone())
+      .with_max_fee_x18(U128X18::ONE)
+      .with_spot_leverage(false);
+    assert_eq!(wc2e.max_fee_x18(), Some(U128X18::ONE));
     assert_eq!(wc2e.spot_leverage(), Some(false));
 
     let tq = TransferQuote::new(sub, sub, U128X18::ONE, 3);
@@ -1579,9 +1596,9 @@ mod alloc_tests {
     let tqe = TransferQuoteExecute::new(tq, sig.clone());
     assert_eq!(*tqe.tx(), tq);
 
-    let tq2 = TransferQuoteV2::new(sub, sub, U128X18::ONE, 4).with_max_fee(U128X18::ONE);
-    assert_eq!(tq2.max_fee(), Some(U128X18::ONE));
-    let tq2e = TransferQuoteV2Execute::new(tq2, sig.clone());
+    let tq2 = TransferQuoteV2::new(sub, sub, U128X18::ONE, 4);
+    let tq2e = TransferQuoteV2Execute::new(tq2, sig.clone(), U128X18::ONE);
+    assert_eq!(tq2e.max_fee_x18(), U128X18::ONE);
     assert_eq!(*tq2e.tx(), tq2);
 
     let liq = LiquidateSubaccount::new(sub, sub, pid, true, I128X18::ONE, 5);
@@ -1622,13 +1639,13 @@ mod alloc_tests {
 
     let add_os = AddOrderSigner::new(sub, addr, 9);
     assert_eq!(
-      (add_os.sender(), add_os.signer(), add_os.nonce()),
+      (add_os.sender(), add_os.signer().owner(), add_os.nonce()),
       (sub, addr, 9)
     );
     let add_ose = AddOrderSignerExecute::new(add_os, sig.clone());
     let del_os = DeleteOrderSigner::new(sub, addr, 10);
     assert_eq!(
-      (del_os.sender(), del_os.signer(), del_os.nonce()),
+      (del_os.sender(), del_os.signer().owner(), del_os.nonce()),
       (sub, addr, 10)
     );
     let del_ose = DeleteOrderSignerExecute::new(del_os, sig.clone());
@@ -1765,16 +1782,18 @@ mod alloc_tests {
     let ttc = TimeTriggerCriteria::new(60).with_amounts(ThinVec::from_slice(&[I128X18::ONE]));
     assert_eq!(ttc.interval(), 60);
     assert_eq!(ttc.amounts(), Some([I128X18::ONE].as_slice()));
-    let tc = TriggerCriteria::TimeTrigger(ttc);
-    assert!(tc.is_time_trigger());
+    assert!(TriggerCriteria::TimeTrigger(ttc).is_time_trigger());
     let dep = TriggerDependency::new(digest, true);
     assert_eq!((dep.digest(), dep.on_partial_fill()), (digest, true));
+    let tc = TriggerCriteria::PriceTrigger(
+      PriceTriggerCriteria::new(PriceRequirement::OraclePriceAbove(I128X18::ONE))
+        .with_dependency(dep),
+    );
     let pto = PlaceTriggerOrderExecute::new(pid, order, tc.clone(), sig.clone())
       .with_digest(digest)
       .with_spot_leverage(true)
       .with_borrow_margin(false)
-      .with_id(99)
-      .with_dependency(dep);
+      .with_id(99);
     assert_eq!(pto.product_id(), pid);
     assert_eq!(*pto.order(), order);
     assert_eq!(pto.trigger(), &tc);
@@ -1783,12 +1802,16 @@ mod alloc_tests {
     assert_eq!(pto.spot_leverage(), Some(true));
     assert_eq!(pto.borrow_margin(), Some(false));
     assert_eq!(pto.id(), Some(99));
-    assert_eq!(pto.dependency(), Some(&dep));
+    let TriggerCriteria::PriceTrigger(price) = pto.trigger() else {
+      panic!("expected price trigger");
+    };
+    assert_eq!(price.dependency(), Some(&dep));
 
-    let du = DependencyUpdate::new(sub, digest, nonce).with_dependency(dep);
+    let replacement_digest = OrderDigest::new([0x22; 32]);
+    let du = DependencyUpdate::new(sub, digest, replacement_digest, nonce);
     assert_eq!(
-      (du.sender(), du.digest(), du.dependency(), du.nonce()),
-      (sub, digest, Some(&dep), nonce)
+      (du.sender(), du.old_digest(), du.new_digest(), du.nonce()),
+      (sub, digest, replacement_digest, nonce)
     );
     let ude = UpdateDependencyExecute::new(du, sig.clone());
     assert_eq!(*ude.tx(), du);
@@ -1866,7 +1889,7 @@ mod alloc_tests {
         WsStreamType::Liquidation,
         false,
       ),
-      (WsStreamSpec::Fill(ss), "fill", WsStreamType::Fill, true),
+      (WsStreamSpec::Fill(ss), "fill", WsStreamType::Fill, false),
       (
         WsStreamSpec::OrderUpdate(ss),
         "order_update",
@@ -1877,7 +1900,7 @@ mod alloc_tests {
         WsStreamSpec::PositionChange(ss),
         "position_change",
         WsStreamType::PositionChange,
-        true,
+        false,
       ),
     ];
     for (spec, tag, st, needs_auth) in specs {
@@ -1988,8 +2011,8 @@ mod serde_alloc_tests {
       NlpPoolInfo, Nonces, NoncesQuery, OpenOrder, Order, OrderBook, OrderQuery,
       OrderSignerExecute, OrderSigners, OrderSignersQuery, OrdersQuery, PlaceOrderExecute,
       PlaceOrderResponse, PlaceOrdersExecute, ProductOrders, SubaccountInfo, SubaccountInfoQuery,
-      SubaccountOrders, SymbolsData, SymbolsQuery, V2Asset, V2Contract, V2OrderBook, V2Ticker,
-      V2Trade,
+      SubaccountOrders, SymbolsData, SymbolsQuery, TokenAmount, V2Asset, V2Contract, V2OrderBook,
+      V2Ticker, V2Trade,
       execute::{
         AddOrderSigner, AddOrderSignerExecute, BurnNlp, BurnNlpExecute, DeleteOrderSigner,
         DeleteOrderSignerExecute, LinkSigner, LinkSignerExecute, LiquidateSubaccount,
@@ -2005,8 +2028,8 @@ mod serde_alloc_tests {
     trigger::{
       DependencyUpdate, ListTriggerOrdersQuery, ListTriggerOrdersResponse, ListTriggerOrdersTx,
       ListTwapExecutionsQuery, ListTwapExecutionsResponse, PlaceTriggerOrderExecute,
-      TimeTriggerCriteria, TriggerCriteria, TriggerDependency, TriggerExecute,
-      UpdateDependencyExecute,
+      PriceRequirement, PriceTriggerCriteria, TimeTriggerCriteria, TriggerCriteria,
+      TriggerDependency, TriggerExecute, UpdateDependencyExecute,
     },
     ws::{
       StreamAuthenticationTx, WsAck, WsAuthRequest, WsCandlestickStream, WsEvent, WsGatewayRequest,
@@ -2645,7 +2668,12 @@ mod serde_alloc_tests {
       ))),
       GatewayExecute::WithdrawCollateral(
         WithdrawCollateralExecute::new(
-          WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+          WithdrawCollateral::new(
+            sub,
+            ProductId::QUOTE,
+            TokenAmount::from_raw(1_000_000_000_000_000_000),
+            1,
+          ),
           sig.clone(),
         )
         .with_spot_leverage(true)
@@ -2653,10 +2681,16 @@ mod serde_alloc_tests {
       ),
       GatewayExecute::WithdrawCollateralV2(
         WithdrawCollateralV2Execute::new(
-          WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2)
-            .with_max_fee(U128X18::ONE),
+          WithdrawCollateralV2::new(
+            sub,
+            ProductId::QUOTE,
+            TokenAmount::from_raw(1_000_000_000_000_000_000),
+            2,
+            EvmAddress::ZERO,
+          ),
           sig.clone(),
         )
+        .with_max_fee_x18(U128X18::ONE)
         .with_spot_leverage(false),
       ),
       GatewayExecute::TransferQuote(TransferQuoteExecute::new(
@@ -2664,8 +2698,9 @@ mod serde_alloc_tests {
         sig.clone(),
       )),
       GatewayExecute::TransferQuoteV2(TransferQuoteV2Execute::new(
-        TransferQuoteV2::new(sub, sub, U128X18::ONE, 4).with_max_fee(U128X18::ONE),
+        TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
         sig.clone(),
+        U128X18::ONE,
       )),
       GatewayExecute::LiquidateSubaccount(Box::new(LiquidateSubaccountExecute::new(
         LiquidateSubaccount::new(sub, sub, pid, false, I128X18::ONE, 5),
@@ -3150,14 +3185,26 @@ mod serde_alloc_tests {
       OrderAppendix::DEFAULT_V1,
     );
 
-    // All 7 TriggerCriteria variants.
+    // All price requirements and the time trigger.
     let criteria = [
-      TriggerCriteria::PriceAbove(I128X18::from_whole(50_000)),
-      TriggerCriteria::PriceBelow(I128X18::from_whole(40_000)),
-      TriggerCriteria::LastPriceAbove(I128X18::from_whole(51_000)),
-      TriggerCriteria::LastPriceBelow(I128X18::from_whole(39_000)),
-      TriggerCriteria::MidPriceAbove(I128X18::from_whole(52_000)),
-      TriggerCriteria::MidPriceBelow(I128X18::from_whole(38_000)),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+        PriceRequirement::OraclePriceAbove(I128X18::from_whole(50_000)),
+      )),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+        PriceRequirement::OraclePriceBelow(I128X18::from_whole(40_000)),
+      )),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(PriceRequirement::LastPriceAbove(
+        I128X18::from_whole(51_000),
+      ))),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(PriceRequirement::LastPriceBelow(
+        I128X18::from_whole(39_000),
+      ))),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(PriceRequirement::MidPriceAbove(
+        I128X18::from_whole(52_000),
+      ))),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(PriceRequirement::MidPriceBelow(
+        I128X18::from_whole(38_000),
+      ))),
       TriggerCriteria::TimeTrigger(
         TimeTriggerCriteria::new(60).with_amounts(ThinVec::from_slice(&[I128X18::ONE])),
       ),
@@ -3170,9 +3217,16 @@ mod serde_alloc_tests {
     let dep = TriggerDependency::new(digest, false);
     let t_execs = [
       TriggerExecute::PlaceOrder(Box::new(
-        PlaceTriggerOrderExecute::new(pid, order, criteria[0].clone(), sig.clone())
-          .with_digest(digest)
-          .with_dependency(dep),
+        PlaceTriggerOrderExecute::new(
+          pid,
+          order,
+          TriggerCriteria::PriceTrigger(
+            PriceTriggerCriteria::new(PriceRequirement::OraclePriceAbove(I128X18::ONE))
+              .with_dependency(dep),
+          ),
+          sig.clone(),
+        )
+        .with_digest(digest),
       )),
       TriggerExecute::CancelOrders(CancelOrdersExecute::new(
         Cancellation::new(
@@ -3188,7 +3242,7 @@ mod serde_alloc_tests {
         sig.clone(),
       )),
       TriggerExecute::UpdateDependency(UpdateDependencyExecute::new(
-        DependencyUpdate::new(sub, digest, nonce).with_dependency(dep),
+        DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
         sig.clone(),
       )),
     ];
@@ -3211,25 +3265,25 @@ mod serde_alloc_tests {
           "order":{{
             "product_id":2,
             "order":{{"sender":"{SUB_HEX}","priceX18":"45000","amount":"-1","expiration":"999","nonce":"7","appendix":"1"}},
-            "trigger":{{"price_above":"50000"}},
+            "trigger":{{"price_trigger":{{"price_requirement":{{"oracle_price_above":"50000"}}}}}},
             "digest":"{DIGEST_HEX}",
             "signature":"{SIG_HEX}",
             "dependency":{{"digest":"{DIGEST_HEX}","on_partial_fill":true}}
           }},
           "status":"waiting_price",
-          "updated_at":1700000000
+          "updated_at":1700000000000
         }}]
       }}"#
     ))
     .unwrap();
     let ltor = round_trip(&ltor);
     let info = &ltor.orders()[0];
-    assert_eq!(info.status(), &TriggerOrderStatus::WaitingPrice);
-    assert_eq!(info.updated_at(), TimestampSec::new(1_700_000_000));
+    assert_eq!(info.status().name(), Some("waiting_price"));
+    assert_eq!(info.updated_at(), Some(TimestampMs::new(1_700_000_000_000)));
     let inner = info.order();
     assert_eq!(inner.product_id(), pid);
     assert_eq!(inner.order().sender(), sub);
-    assert!(inner.trigger().is_price_above());
+    assert!(inner.trigger().is_price_trigger());
     assert_eq!(inner.digest(), digest);
     assert_eq!(inner.signature().as_str(), SIG_HEX);
     assert!(inner.dependency().unwrap().on_partial_fill());
@@ -3565,7 +3619,7 @@ mod serde_alloc_tests {
         "liquidation",
         WsStreamType::Liquidation,
         format!(
-          r#"{{"timestamp":"100","product_id":2,"liquidatee":"{SUB_HEX}","liquidator":"{SUB_HEX}","amount":"-1","price_x18":"10","type":"liquidation"}}"#
+          r#"{{"timestamp":"100","product_ids":[2],"liquidatee":"{SUB_HEX}","liquidator":"{SUB_HEX}","amount":"-1","price":"10","type":"liquidation"}}"#
         ),
       ),
       (
@@ -3586,7 +3640,7 @@ mod serde_alloc_tests {
         "position_change",
         WsStreamType::PositionChange,
         format!(
-          r#"{{"timestamp":"100","product_id":2,"subaccount":"{SUB_HEX}","isolated":false,"reason":"fill","amount":"1","v_quote_balance":"-10","type":"position_change"}}"#
+          r#"{{"timestamp":"100","product_id":2,"subaccount":"{SUB_HEX}","isolated":false,"reason":"fill","amount":"1","v_quote_amount":"-10","type":"position_change"}}"#
         ),
       ),
     ];
@@ -3624,7 +3678,7 @@ mod serde_alloc_tests {
           assert!(t.is_taker_buyer());
         }
         WsEvent::LatestCandlestick(c) => {
-          assert_eq!(c.timestamp(), TimestampNs::new(100));
+          assert_eq!(c.timestamp(), 100);
           assert_eq!(c.product_id(), pid);
           assert_eq!(c.granularity(), CandlestickGranularity::FiveMinutes);
           assert_eq!(c.open_x18().raw(), 1);
@@ -3641,7 +3695,7 @@ mod serde_alloc_tests {
         }
         WsEvent::Liquidation(l) => {
           assert_eq!(l.timestamp(), TimestampNs::new(100));
-          assert_eq!(l.product_id(), pid);
+          assert_eq!(l.product_ids(), &[pid]);
           assert_eq!(l.liquidatee(), sub);
           assert_eq!(l.liquidator(), sub);
           assert_eq!(l.amount().raw(), -1);

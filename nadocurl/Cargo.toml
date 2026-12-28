@@ -16,6 +16,7 @@ alloc = ["nadocurl-types/alloc", "nadocurl-proto/alloc", "serde?/alloc", "vitrin
 std = [
   "nadocurl-types/std",
   "nadocurl-proto/std",
+  "dep:futures-timer",
   "serde?/std",
   "thiserror/std",
   "vitrina/std",
@@ -29,6 +30,7 @@ tungstenite = ["transport", "tidecurl-transport?/tungstenite"]
 tokio-tungstenite = ["transport", "tidecurl-transport?/tokio-tungstenite"]
 
 [dependencies]
+futures-timer = { version = "3.0.3", default-features = false, optional = true }
 nadocurl-proto.workspace = true
 nadocurl-types.workspace = true
 serde = { workspace = true, optional = true }

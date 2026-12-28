@@ -258,8 +258,8 @@ mod alloc_tests {
       Utf8Bytes,
       gateway::execute::{
         AddOrderSigner, BurnNlp, Cancellation, CancellationProducts, DeleteOrderSigner, LinkSigner,
-        LiquidateSubaccount, MintNlp, Order, TransferQuote, TransferQuoteV2, WithdrawCollateral,
-        WithdrawCollateralV2,
+        LiquidateSubaccount, MintNlp, Order, TokenAmount, TransferQuote, TransferQuoteV2,
+        WithdrawCollateral, WithdrawCollateralV2,
       },
       trigger::{DependencyUpdate, ListTriggerOrdersTx},
       ws::{StreamAuthenticationTx, WsProductStream, WsStreamSpec},
@@ -513,7 +513,6 @@ mod alloc_tests {
     assert!(SignerRole::LinkedSigner.is_linked_signer());
     assert!(SignerRole::OrderSigner.is_order_signer());
 
-    // Eip712PrimaryType all 17 variants.
     let ptypes = [
       (Eip712PrimaryType::Order, "Order", true),
       (Eip712PrimaryType::Cancellation, "Cancellation", false),
@@ -533,7 +532,6 @@ mod alloc_tests {
         false,
       ),
       (Eip712PrimaryType::TransferQuote, "TransferQuote", false),
-      (Eip712PrimaryType::TransferQuoteV2, "TransferQuoteV2", false),
       (
         Eip712PrimaryType::LiquidateSubaccount,
         "LiquidateSubaccount",
@@ -643,7 +641,12 @@ mod alloc_tests {
         NadoSignRequest::for_withdraw_collateral(
           ChainId::INK_MAINNET,
           owner,
-          WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+          WithdrawCollateral::new(
+            sub,
+            ProductId::QUOTE,
+            TokenAmount::from_raw(1_000_000_000_000_000_000),
+            1,
+          ),
         )
         .unwrap(),
         Eip712PrimaryType::WithdrawCollateral,
@@ -652,7 +655,13 @@ mod alloc_tests {
         NadoSignRequest::for_withdraw_collateral_v2(
           ChainId::INK_MAINNET,
           owner,
-          WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2),
+          WithdrawCollateralV2::new(
+            sub,
+            ProductId::QUOTE,
+            TokenAmount::from_raw(1_000_000_000_000_000_000),
+            2,
+            EvmAddress::ZERO,
+          ),
         )
         .unwrap(),
         Eip712PrimaryType::WithdrawCollateralV2,
@@ -673,7 +682,7 @@ mod alloc_tests {
           TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
         )
         .unwrap(),
-        Eip712PrimaryType::TransferQuoteV2,
+        Eip712PrimaryType::TransferQuote,
       ),
       (
         NadoSignRequest::for_liquidate_subaccount(
@@ -734,7 +743,7 @@ mod alloc_tests {
         NadoSignRequest::for_dependency_update(
           ChainId::INK_MAINNET,
           owner,
-          DependencyUpdate::new(sub, digest, nonce),
+          DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
         ),
         Eip712PrimaryType::DependencyUpdate,
       ),
@@ -816,7 +825,7 @@ mod alloc_tests {
       NadoSignRequest::for_withdraw_collateral(
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ZERO, 1),
+        WithdrawCollateral::new(sub, ProductId::QUOTE, TokenAmount::from_raw(0), 1),
       )
       .is_err()
     );
@@ -824,7 +833,13 @@ mod alloc_tests {
       NadoSignRequest::for_withdraw_collateral_v2(
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ZERO, 2),
+        WithdrawCollateralV2::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(0),
+          2,
+          EvmAddress::ZERO
+        ),
       )
       .is_err()
     );
@@ -907,7 +922,12 @@ mod alloc_tests {
         &fail_signer,
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+        WithdrawCollateral::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(1_000_000_000_000_000_000),
+          1
+        ),
       )
       .is_err()
     );
@@ -916,7 +936,13 @@ mod alloc_tests {
         &fail_signer,
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2),
+        WithdrawCollateralV2::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(1_000_000_000_000_000_000),
+          2,
+          EvmAddress::ZERO,
+        ),
       )
       .is_err()
     );
@@ -935,6 +961,7 @@ mod alloc_tests {
         ChainId::INK_MAINNET,
         owner,
         TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
+        U128X18::ZERO,
       )
       .is_err()
     );
@@ -1006,7 +1033,7 @@ mod alloc_tests {
         &fail_signer,
         ChainId::INK_MAINNET,
         owner,
-        DependencyUpdate::new(sub, digest, nonce),
+        DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
       )
       .is_err()
     );
@@ -1222,7 +1249,7 @@ mod serde_tests {
           CancelOrdersExecute, CancelProductOrdersExecute, Cancellation, CancellationProducts,
           DeleteOrderSigner, DeleteOrderSignerExecute, GatewayExecute, LinkSigner,
           LinkSignerExecute, LiquidateSubaccount, LiquidateSubaccountExecute, MintNlp,
-          MintNlpExecute, Order, PlaceOrderExecute, PlaceOrdersExecute, TransferQuote,
+          MintNlpExecute, Order, PlaceOrderExecute, PlaceOrdersExecute, TokenAmount, TransferQuote,
           TransferQuoteExecute, TransferQuoteV2, TransferQuoteV2Execute, WithdrawCollateral,
           WithdrawCollateralExecute, WithdrawCollateralV2, WithdrawCollateralV2Execute,
         },
@@ -1237,7 +1264,8 @@ mod serde_tests {
       rewards::{LeaderboardRankType, PointsLeaderboardQuery},
       trigger::{
         DependencyUpdate, ListTriggerOrdersQuery, ListTriggerOrdersTx, ListTwapExecutionsQuery,
-        PlaceTriggerOrderExecute, TimeTriggerCriteria, TriggerCriteria, UpdateDependencyExecute,
+        PlaceTriggerOrderExecute, PriceRequirement, PriceTriggerCriteria, TimeTriggerCriteria,
+        TriggerCriteria, UpdateDependencyExecute,
       },
       ws::{
         StreamAuthenticationTx, WsBookDepthEvent, WsEvent, WsProductStream, WsStreamSpec,
@@ -1598,14 +1626,14 @@ mod serde_tests {
         .is_empty()
     );
 
-    // 12: GetSubaccountInfo (0 txns -> 2, 1 txn -> 10, 2 txns -> 15)
+    // 12: GetSubaccountInfo (0 txns -> 2, 1 or more txns -> 10)
     let si0 = GetSubaccountInfo::from(SubaccountInfoQuery::new(sub));
     assert_eq!(si0.query().subaccount(), sub);
     assert_eq!(si0.encode(&codec).unwrap().weight(), 2);
     let si2 = GetSubaccountInfo::new(SubaccountInfoQuery::new(sub).with_txns(ThinVec::from_slice(
       &[Utf8Bytes::from_static("{}"), Utf8Bytes::from_static("{}")],
     )));
-    assert_eq!(si2.encode(&codec).unwrap().weight(), 15);
+    assert_eq!(si2.encode(&codec).unwrap().weight(), 10);
     assert!(
       !si0
         .decode(
@@ -1909,18 +1937,19 @@ mod serde_tests {
     ])));
     assert_eq!(batch.execute().orders().len(), 2);
     assert_eq!(batch.encode(&codec).unwrap().weight(), 21);
-    assert_eq!(
-      batch
-        .decode(
-          200,
-          format!(r#"{{"status":"success","data":[{{"status":"success","data":{{"digest":"{DIGEST_HEX}"}}}}]}}"#)
-            .as_bytes(),
-          &codec,
+    let results = batch
+      .decode(
+        200,
+        format!(
+          r#"{{"status":"success","data":{{"place_orders":[{{"digest":"{DIGEST_HEX}"}}]}}}}"#
         )
-        .unwrap()
-        .len(),
-      1
-    );
+        .as_bytes(),
+        &codec,
+      )
+      .unwrap();
+    assert_eq!(results.place_orders().len(), 2);
+    assert_eq!(results.place_orders()[0].digest(), Some(digest));
+    assert!(results.place_orders()[1].is_missing());
     assert!(
       PlaceOrders::new(PlaceOrdersExecute::new(ThinVec::from_slice(&[
         PlaceOrderExecute::new(pid, order, bad_sig.clone()),
@@ -2065,7 +2094,12 @@ mod serde_tests {
 
     // ALL 10 void execute ops (valid encode + decode + zero-amount err + bad-sig err).
     let wc = WithdrawCollateralOp::from(WithdrawCollateralExecute::new(
-      WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+      WithdrawCollateral::new(
+        sub,
+        ProductId::QUOTE,
+        TokenAmount::from_raw(1_000_000_000_000_000_000),
+        1,
+      ),
       sig.clone(),
     ));
     assert_eq!(wc.execute().tx().nonce(), 1);
@@ -2076,7 +2110,7 @@ mod serde_tests {
     );
     assert!(
       WithdrawCollateralOp::new(WithdrawCollateralExecute::new(
-        WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ZERO, 1),
+        WithdrawCollateral::new(sub, ProductId::QUOTE, TokenAmount::from_raw(0), 1),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2084,18 +2118,30 @@ mod serde_tests {
     );
 
     let wc2 = WithdrawCollateralV2Op::from(WithdrawCollateralV2Execute::new(
-      WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2),
+      WithdrawCollateralV2::new(
+        sub,
+        ProductId::QUOTE,
+        TokenAmount::from_raw(1_000_000_000_000_000_000),
+        2,
+        EvmAddress::ZERO,
+      ),
       sig.clone(),
     ));
     assert_eq!(wc2.execute().tx().nonce(), 2);
-    assert_eq!(wc2.encode(&codec).unwrap().weight(), 20);
+    assert_eq!(wc2.encode(&codec).unwrap().weight(), 10);
     assert_eq!(
       wc2.decode(200, br#"{"status":"success"}"#, &codec).unwrap(),
       Empty
     );
     assert!(
       WithdrawCollateralV2Op::new(WithdrawCollateralV2Execute::new(
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ZERO, 2),
+        WithdrawCollateralV2::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(0),
+          2,
+          EvmAddress::ZERO
+        ),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2124,6 +2170,7 @@ mod serde_tests {
     let tq2 = TransferQuoteV2Op::from(TransferQuoteV2Execute::new(
       TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
       sig.clone(),
+      U128X18::ZERO,
     ));
     assert_eq!(tq2.execute().tx().nonce(), 4);
     assert_eq!(tq2.encode(&codec).unwrap().weight(), 10);
@@ -2135,6 +2182,7 @@ mod serde_tests {
       TransferQuoteV2Op::new(TransferQuoteV2Execute::new(
         TransferQuoteV2::new(sub, sub, U128X18::ZERO, 4),
         sig.clone(),
+        U128X18::ZERO,
       ))
       .encode(&codec)
       .is_err()
@@ -2525,16 +2573,23 @@ mod serde_tests {
     let valid_price_trig = PlaceTriggerOrder::from(PlaceTriggerOrderExecute::new(
       pid,
       mk_order(I128X18::from_whole(50_000), I128X18::ONE, price_app),
-      TriggerCriteria::PriceAbove(I128X18::from_whole(51_000)),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+        PriceRequirement::OraclePriceAbove(I128X18::from_whole(51_000)),
+      )),
       sig.clone(),
     ));
     assert_eq!(valid_price_trig.execute().product_id(), pid);
     assert_eq!(valid_price_trig.encode(&codec).unwrap().weight(), 1);
     assert_eq!(
       valid_price_trig
-        .decode(200, br#"{"status":"success"}"#, &codec)
-        .unwrap(),
-      Empty
+        .decode(
+          200,
+          format!(r#"{{"status":"success","data":{{"digest":"{DIGEST_HEX}"}}}}"#).as_bytes(),
+          &codec
+        )
+        .unwrap()
+        .digest(),
+      digest
     );
 
     // Validation errors on PlaceTriggerOrder:
@@ -2544,7 +2599,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ONE, OrderAppendix::from_raw(2)),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2555,7 +2612,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ONE, OrderAppendix::DEFAULT_V1),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2585,7 +2644,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ONE, twap_app),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2595,7 +2656,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ZERO, I128X18::ONE, price_app),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2605,7 +2668,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ZERO, price_app),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         sig.clone(),
       ))
       .encode(&codec)
@@ -2615,7 +2680,9 @@ mod serde_tests {
       PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
         pid,
         mk_order(I128X18::ONE, I128X18::ONE, price_app),
-        TriggerCriteria::PriceAbove(I128X18::ONE),
+        TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+          PriceRequirement::OraclePriceAbove(I128X18::ONE)
+        )),
         bad_sig.clone(),
       ))
       .encode(&codec)
@@ -2643,7 +2710,9 @@ mod serde_tests {
           &codec,
         )
         .unwrap()
+        .unwrap()
         .cancelled_orders()
+        .unwrap()
         .is_empty()
     );
     assert!(
@@ -2700,7 +2769,9 @@ mod serde_tests {
           &codec,
         )
         .unwrap()
+        .unwrap()
         .cancelled_orders()
+        .unwrap()
         .is_empty()
     );
     assert!(
@@ -2713,10 +2784,10 @@ mod serde_tests {
     );
 
     let utd = UpdateTriggerDependency::from(UpdateDependencyExecute::new(
-      DependencyUpdate::new(sub, digest, nonce),
+      DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
       sig.clone(),
     ));
-    assert_eq!(utd.execute().tx().digest(), digest);
+    assert_eq!(utd.execute().tx().old_digest(), digest);
     assert_eq!(utd.encode(&codec).unwrap().weight(), 1);
     assert_eq!(
       utd.decode(200, br#"{"status":"success"}"#, &codec).unwrap(),
@@ -2724,7 +2795,7 @@ mod serde_tests {
     );
     assert!(
       UpdateTriggerDependency::new(UpdateDependencyExecute::new(
-        DependencyUpdate::new(sub, digest, nonce),
+        DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
         bad_sig.clone(),
       ))
       .encode(&codec)
@@ -3050,7 +3121,7 @@ mod serde_tests {
     // Queue + remove while disconnected.
     let bbo = WsStreamSpec::BestBidOffer(WsProductStream::new(pid));
     let depth = WsStreamSpec::BookDepth(WsProductStream::new(pid));
-    let fill = WsStreamSpec::Fill(WsSubaccountStream::new(sub));
+    let order_update = WsStreamSpec::OrderUpdate(WsSubaccountStream::new(sub));
     assert_eq!(sess.unsubscribe(bbo, &codec).unwrap(), None);
     assert_eq!(sess.subscribe(bbo, &codec).unwrap(), None);
     assert_eq!(sess.unsubscribe(bbo, &codec).unwrap(), None);
@@ -3064,7 +3135,12 @@ mod serde_tests {
 
     // Duplicate subscribe -> Ok(None); private subscribe while unauth -> AuthRequired.
     assert_eq!(sess.subscribe(depth, &codec).unwrap(), None);
-    assert!(sess.subscribe(fill, &codec).unwrap_err().is_auth_required());
+    assert!(
+      sess
+        .subscribe(order_update, &codec)
+        .unwrap_err()
+        .is_auth_required()
+    );
 
     // Connected public subscribe -> Ok(Some(id)).
     let bbo_id = sess.subscribe(bbo, &codec).unwrap().unwrap();
@@ -3174,22 +3250,8 @@ mod serde_tests {
     );
     let _ = sess.poll_event();
     let _ = sess.poll_event();
-    assert!(sess.subscribe(fill, &codec).unwrap().is_some());
+    assert!(sess.subscribe(order_update, &codec).unwrap().is_some());
     let _ = sess.poll_outbound();
-
-    // Ping/Pong/Tick heartbeat transitions (None -> SendPing -> Reconnect).
-    sess.on_ping(30, b"hi");
-    assert_eq!(
-      sess.poll_outbound(),
-      Some(WsOutbound::SendPong(b"hi".to_vec()))
-    );
-    sess.on_pong(40);
-    sess.on_tick(100); // 60ms elapsed < 100ms -> None
-    assert!(sess.poll_outbound().is_none());
-    sess.on_tick(140); // 100ms elapsed -> SendPing
-    assert_eq!(sess.poll_outbound(), Some(WsOutbound::SendPing));
-    sess.on_tick(195); // 55ms waiting for pong >= 50ms -> Reconnect
-    assert_eq!(sess.poll_outbound(), Some(WsOutbound::Reconnect));
 
     // Codec error & non-UTF-8 error in enqueue_command.
     assert!(
@@ -3205,10 +3267,25 @@ mod serde_tests {
         .is_encode()
     );
 
-    // Disconnect clears session state & emits Disconnected.
-    sess.on_disconnected();
+    // Ping/Pong/Tick heartbeat transitions (None -> SendPing -> Reconnect).
+    sess.on_ping(30, b"hi");
+    assert_eq!(
+      sess.poll_outbound(),
+      Some(WsOutbound::SendPong(b"hi".to_vec()))
+    );
+    sess.on_pong(40);
+    sess.on_tick(100); // 60ms elapsed < 100ms -> None
+    assert!(sess.poll_outbound().is_none());
+    sess.on_tick(140); // 100ms elapsed -> SendPing
+    assert_eq!(sess.poll_outbound(), Some(WsOutbound::SendPing));
+    sess.on_tick(195); // 55ms waiting for pong >= 50ms -> Reconnect
+    assert_eq!(sess.poll_outbound(), Some(WsOutbound::Reconnect));
+
+    // Heartbeat expiry clears session state and emits Disconnected.
     assert!(!sess.is_connected());
     assert!(sess.poll_event().unwrap().is_disconnected());
+    sess.on_disconnected();
+    assert!(sess.poll_event().is_none());
 
     // GatewayWsVersion, WsGatewayConfig, WsGatewaySession (V1 & V2 full lifecycle).
     assert_eq!(GatewayWsVersion::default(), GatewayWsVersion::V2);
@@ -3302,9 +3379,11 @@ mod serde_tests {
     let id = gw2.send_execute(cancel_exec_id, &codec).unwrap().unwrap();
     assert_eq!(id, 77);
     assert!(gw2.poll_outbound().unwrap().is_send_text());
-    let _ = gw2
-      .decode_response::<Empty, _>(10, r#"{"status":"success"}"#, &codec)
-      .unwrap();
+    assert!(
+      gw2
+        .decode_response::<Empty, _>(10, r#"{"status":"success"}"#, &codec)
+        .is_err()
+    );
     assert_eq!(gw2.in_flight_count(), 1);
     let _ = gw2
       .decode_response::<Empty, _>(15, r#"{"status":"success","id":77}"#, &codec)

@@ -82,8 +82,9 @@ pub use ws::{BookApplyOutcome, L2BookState};
   doc(cfg(all(feature = "serde", any(feature = "std", feature = "alloc"))))
 )]
 pub use ws::{
-  GatewayWsVersion, WsGatewayConfig, WsGatewaySession, WsOutbound, WsSessionEvent,
-  WsSubscriptionConfig, WsSubscriptionSession,
+  GatewayWsVersion, WsGatewayConfig, WsGatewayDecodeFailure, WsGatewayDisposition,
+  WsGatewayOutcome, WsGatewayProjectionError, WsGatewayReply, WsGatewayRequestInfo,
+  WsGatewaySession, WsOutbound, WsSessionEvent, WsSubscriptionConfig, WsSubscriptionSession,
 };
 
 #[cfg(test)]

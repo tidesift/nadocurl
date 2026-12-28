@@ -21,6 +21,106 @@ use crate::{
   },
 };
 
+#[cfg(feature = "serde")]
+mod query_bool {
+  use core::fmt;
+  use serde::{
+    Deserialize, Deserializer, Serializer,
+    de::{Error, Visitor},
+  };
+
+  pub(super) fn serialize<S: Serializer>(
+    value: &Option<bool>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    match value {
+      Some(true) => serializer.serialize_some("true"),
+      Some(false) => serializer.serialize_some("false"),
+      None => serializer.serialize_none(),
+    }
+  }
+
+  pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Option<bool>, D::Error> {
+    struct Bool(bool);
+    impl<'de> Deserialize<'de> for Bool {
+      fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BoolVisitor;
+        impl Visitor<'_> for BoolVisitor {
+          type Value = Bool;
+          fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a boolean or the string true or false")
+          }
+          fn visit_bool<E: Error>(self, value: bool) -> Result<Bool, E> {
+            Ok(Bool(value))
+          }
+          fn visit_str<E: Error>(self, value: &str) -> Result<Bool, E> {
+            match value {
+              "true" => Ok(Bool(true)),
+              "false" => Ok(Bool(false)),
+              _ => Err(E::custom("expected true or false")),
+            }
+          }
+        }
+        deserializer.deserialize_any(BoolVisitor)
+      }
+    }
+    Option::<Bool>::deserialize(deserializer).map(|value| value.map(|value| value.0))
+  }
+}
+
+#[cfg(feature = "serde")]
+mod simulation_txns {
+  use packvec::{ThinVec, Utf8Bytes};
+  use serde::{Deserialize, Deserializer, Serializer, de::Error as _, ser::Error as _};
+  use serde_json::value::RawValue;
+  use std::{string::String, vec::Vec};
+
+  pub(super) fn serialize<S: Serializer>(
+    value: &Option<ThinVec<Utf8Bytes>>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    let Some(txns) = value else {
+      return serializer.serialize_none();
+    };
+    let mut encoded = String::from("[");
+    for (index, txn) in txns.iter().enumerate() {
+      let raw: &RawValue = serde_json::from_str(txn.as_str()).map_err(S::Error::custom)?;
+      if !raw.get().starts_with('{') {
+        return Err(S::Error::custom(
+          "simulation transaction must be a JSON object",
+        ));
+      }
+      if index != 0 {
+        encoded.push(',');
+      }
+      encoded.push_str(raw.get());
+    }
+    encoded.push(']');
+    serializer.serialize_some(&encoded)
+  }
+
+  pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Option<ThinVec<Utf8Bytes>>, D::Error> {
+    let Some(encoded) = Option::<String>::deserialize(deserializer)? else {
+      return Ok(None);
+    };
+    let raw: Vec<&RawValue> = serde_json::from_str(&encoded).map_err(D::Error::custom)?;
+    let mut txns = Vec::with_capacity(raw.len());
+    for txn in raw {
+      if !txn.get().starts_with('{') {
+        return Err(D::Error::custom(
+          "simulation transaction must be a JSON object",
+        ));
+      }
+      txns.push(Utf8Bytes::copy_from_str(txn.get()));
+    }
+    Ok(Some(ThinVec::from_slice(&txns)))
+  }
+}
+
 /// Chain and Endpoint contract metadata returned by `query?type=contracts`.
 ///
 /// Live-verified wire quirk: `chain_id` is serialized as a quoted JSON string (`"57073"` on Ink
@@ -505,6 +605,26 @@ pub struct PerpBalance {
   balance: PerpBalanceAmount,
 }
 
+/// Subaccount state before the transactions in a simulation were applied.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct SubaccountPreState {
+  /// Health snapshots before simulation, in venue order.
+  #[view(get(const = false))]
+  healths: ThinVec<HealthSnapshot>,
+  /// Per-health-group contributions before simulation.
+  #[view(get(const = false))]
+  health_contributions: ThinVec<[I128X18; 3]>,
+  /// Spot balances before simulation.
+  #[view(get(const = false))]
+  spot_balances: ThinVec<SpotBalance>,
+  /// Perpetual balances before simulation.
+  #[view(get(const = false))]
+  perp_balances: ThinVec<PerpBalance>,
+}
+
 /// Complete unified cross-margin subaccount snapshot returned by `query?type=subaccount_info` and
 /// embedded inside [`NlpPool`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -538,6 +658,13 @@ pub struct SubaccountInfo {
   /// Perpetual product snapshots used in the health calculation.
   #[view(get(const = false))]
   perp_products: ThinVec<PerpProduct>,
+  /// State before simulation, when requested and returned.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pre_state: Option<SubaccountPreState>,
 }
 
 impl SubaccountInfo {
@@ -632,6 +759,13 @@ pub struct MaxOrderSize {
 pub struct MaxWithdrawable {
   /// Maximum withdrawable spot quantity in `x18`.
   max_withdrawable: I128X18,
+  /// Dynamic fee reserved in `x18`, when returned.
+  #[view(new(init(value = None)))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  fee_x18: Option<I128X18>,
 }
 
 /// Response payload for `query?type=max_nlp_mintable` and `query?type=max_nlp_burnable`.
@@ -979,9 +1113,32 @@ pub struct SubaccountInfoQuery {
   #[view(option, default(value = None), get(const = false))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "simulation_txns"
+    )
   )]
   txns: Option<ThinVec<Utf8Bytes>>,
+  /// Request the state before the simulated transactions are applied.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none", with = "query_bool")
+  )]
+  pre_state: Option<bool>,
+}
+
+impl SubaccountInfoQuery {
+  /// Returns whether every supplied simulation transaction is a complete JSON object.
+  pub fn txns_are_valid(&self) -> bool {
+    self.txns.as_ref().is_none_or(|txns| {
+      txns.iter().all(|txn| {
+        serde_json::from_str::<&serde_json::value::RawValue>(txn.as_str())
+          .is_ok_and(|raw| raw.get().starts_with('{'))
+      })
+    })
+  }
 }
 
 /// Query parameters for `type = "isolated_positions"`.
@@ -1016,23 +1173,30 @@ pub struct MaxOrderSizeQuery {
   #[view(option, default(value = None))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(default, skip_serializing_if = "Option::is_none", with = "query_bool")
   )]
   spot_leverage: Option<bool>,
   /// Optional reduce-only constraint.
   #[view(option, default(value = None))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(default, skip_serializing_if = "Option::is_none", with = "query_bool")
   )]
   reduce_only: Option<bool>,
   /// Optional isolated margin toggle.
   #[view(option, default(value = None))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(default, skip_serializing_if = "Option::is_none", with = "query_bool")
   )]
   isolated: Option<bool>,
+  /// Optional average execution price for a scale order (`x18`).
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  avg_price_x18: Option<I128X18>,
 }
 
 /// Query parameters for `type = "max_withdrawable"`.
@@ -1053,9 +1217,23 @@ pub struct MaxWithdrawableQuery {
   #[view(option, default(value = None))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(default, skip_serializing_if = "Option::is_none", with = "query_bool")
   )]
   spot_leverage: Option<bool>,
+  /// Request a dynamic fee estimate instead of the flat withdrawal fee.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none", with = "query_bool")
+  )]
+  dynamic_fee: Option<bool>,
+  /// Recipient for a quote transfer estimate; valid only for product `0`.
+  #[view(option, default(value = None))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  recipient: Option<Subaccount>,
 }
 
 /// Query parameters for `type = "max_nlp_mintable"` and `type = "max_nlp_burnable"`.
@@ -1074,7 +1252,7 @@ pub struct MaxNlpQuery {
   #[view(option, default(value = None))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(default, skip_serializing_if = "Option::is_none", with = "query_bool")
   )]
   spot_leverage: Option<bool>,
 }

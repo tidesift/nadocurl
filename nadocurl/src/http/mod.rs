@@ -48,6 +48,51 @@ pub enum HttpClientError<E> {
   Decode(#[from] FailedResponse<DecodeError>),
 }
 
+/// What is known about a failed HTTP operation's effect on the venue.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(view = copy, is(attrs(inline)))]
+#[non_exhaustive]
+pub enum HttpDisposition {
+  /// The request was rejected locally before it was handed to the transport.
+  NotSent,
+  /// The transport received the request, but its effect cannot be determined from the response.
+  Unknown,
+  /// The venue returned a structured rejection. The error retains the full response.
+  Answer,
+}
+
+impl<E> HttpClientError<E> {
+  /// Classifies the operation without implying that it is safe to repeat.
+  ///
+  /// Transport failures, malformed responses, server errors, and timeout responses are
+  /// indeterminate after handoff. Structured rejections retain their raw response in
+  /// [`HttpClientError::Decode`].
+  pub fn disposition(&self) -> HttpDisposition {
+    match self {
+      Self::EndpointConfig(_) | Self::Options(_) | Self::Encode(_) => HttpDisposition::NotSent,
+      Self::Transport(_) => HttpDisposition::Unknown,
+      Self::Decode(failed) => match failed.error() {
+        DecodeError::Api(api) => {
+          let status = failed.response().status_code();
+          let code = api.code().map(|code| code.get());
+          let message = api.message().to_ascii_lowercase();
+          if status == 408
+            || status >= 500
+            || code.is_some_and(|code| code == 408 || code == 5000 || (500..600).contains(&code))
+            || message.contains("timeout")
+            || message.contains("timed out")
+          {
+            HttpDisposition::Unknown
+          } else {
+            HttpDisposition::Answer
+          }
+        }
+        _ => HttpDisposition::Unknown,
+      },
+    }
+  }
+}
+
 /// Converts a protocol-layer [`EncodedRequest`] into a wire-ready [`RawHttpRequest`] targeting
 /// `endpoints`.
 ///

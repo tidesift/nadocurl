@@ -44,7 +44,7 @@ pub use http::ReqwestHttpClient;
 pub use http::UreqHttpClient;
 #[cfg(all(feature = "std", feature = "transport"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "transport"))))]
-pub use http::{AsyncHttpClient, HttpClientError, SyncHttpClient};
+pub use http::{AsyncHttpClient, HttpClientError, HttpDisposition, SyncHttpClient};
 #[cfg(feature = "transport")]
 #[cfg_attr(docsrs, doc(cfg(feature = "transport")))]
 pub use tidecurl_transport::FailedResponse;

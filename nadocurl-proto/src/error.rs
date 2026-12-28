@@ -265,6 +265,19 @@ pub enum WsProtocolError {
   /// Gateway WS v1 allows only one sequential in-flight request at a time.
   #[error("Gateway WebSocket v1 already has an in-flight request; use v2 for concurrency")]
   SequentialRequestInFlight,
+  /// Another outstanding request already uses this caller-supplied identifier.
+  #[error("Gateway WebSocket request ID {0} is already outstanding")]
+  DuplicateRequestId(u64),
+  /// Untagged requests cannot be distinguished by their response envelopes.
+  #[error("an indistinguishable untagged Gateway WebSocket request is already outstanding")]
+  AmbiguousRequest,
+  /// Outstanding requests and undrained outcomes reached the session's fixed limit.
+  #[error("Gateway WebSocket outcome capacity reached; drain outcomes before sending")]
+  OutcomeCapacity,
+  /// A raw Gateway response could not be decoded into the requested typed projection.
+  #[cfg(feature = "serde")]
+  #[error("Gateway WebSocket response could not be decoded: {0}")]
+  GatewayResponse(#[from] std::boxed::Box<crate::ws::session::WsGatewayDecodeFailure>),
   /// Cannot send a request while the WebSocket session is disconnected.
   #[error("WebSocket session is not connected")]
   NotConnected,

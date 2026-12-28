@@ -341,8 +341,8 @@ pub(crate) mod ts_sec_as_int {
 }
 
 /// Serializes a [`Decimal`](crate::fixed::Decimal) as a JSON string and deserializes from either
-/// a JSON string (including scientific notation) or a finite JSON number (used by V2 REST and
-/// Archive/Rewards endpoints).
+/// a JSON string (including scientific notation) or an exact JSON number (used by V2 REST and
+/// Archive/Rewards endpoints). Deserializers that expose only a floating-point value are rejected.
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) mod decimal_str_or_num {
   use serde::Serialize;
@@ -352,11 +352,11 @@ pub(crate) mod decimal_str_or_num {
 
   struct DecimalStrOrNumVisitor;
 
-  impl Visitor<'_> for DecimalStrOrNumVisitor {
+  impl<'de> Visitor<'de> for DecimalStrOrNumVisitor {
     type Value = Decimal;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-      formatter.write_str("a decimal string or finite JSON number")
+      formatter.write_str("a decimal string or exact JSON number")
     }
 
     fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
@@ -367,18 +367,35 @@ pub(crate) mod decimal_str_or_num {
       Ok(Decimal::from(value))
     }
 
-    fn visit_f64<E: Error>(self, value: f64) -> Result<Self::Value, E> {
-      if !value.is_finite() {
-        return Err(E::custom("non-finite floating-point value for Decimal"));
-      }
-      let formatted = std::format!("{value}");
-      Decimal::from_float_str(&formatted)
-        .map_err(|err| E::custom(format_args!("invalid Decimal float `{formatted}`: {err}")))
+    fn visit_i128<E: Error>(self, value: i128) -> Result<Self::Value, E> {
+      Decimal::from_str_exact(&std::format!("{value}")).map_err(E::custom)
+    }
+
+    fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
+      Decimal::from_str_exact(&std::format!("{value}")).map_err(E::custom)
+    }
+
+    fn visit_f64<E: Error>(self, _value: f64) -> Result<Self::Value, E> {
+      Err(E::custom(
+        "decimal was converted to f64 before deserialization; original precision is unavailable",
+      ))
     }
 
     fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-      Decimal::from_str_or_scientific(value)
+      Decimal::from_str_exact(value)
         .map_err(|err| E::custom(format_args!("invalid Decimal string `{value}`: {err}")))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+      use std::string::ToString;
+
+      let number = serde_json::Number::deserialize(MapAccessDeserializer::new(&mut map))?;
+      if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+        return Err(A::Error::custom(
+          "unexpected additional decimal number fields",
+        ));
+      }
+      Decimal::from_str_exact(&number.to_string()).map_err(A::Error::custom)
     }
   }
 
@@ -421,58 +438,15 @@ pub(crate) mod opt_decimal_str_or_num {
   pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
     deserializer: D,
   ) -> Result<Option<Decimal>, D::Error> {
-    struct OptDecimalVisitor;
+    #[derive(Deserialize)]
+    struct WireDecimal(#[serde(with = "decimal_str_or_num")] Decimal);
 
-    impl<'de> Visitor<'de> for OptDecimalVisitor {
-      type Value = Option<Decimal>;
-
-      fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("an optional decimal string or finite JSON number")
-      }
-
-      fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
-        Ok(None)
-      }
-
-      fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
-        Ok(None)
-      }
-
-      fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        decimal_str_or_num::deserialize(deserializer).map(Some)
-      }
-
-      fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(Some(Decimal::from(value)))
-      }
-
-      fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(Some(Decimal::from(value)))
-      }
-
-      fn visit_f64<E: Error>(self, value: f64) -> Result<Self::Value, E> {
-        if !value.is_finite() {
-          return Err(E::custom("non-finite floating-point value for Decimal"));
-        }
-        let formatted = std::format!("{value}");
-        Decimal::from_float_str(&formatted)
-          .map(Some)
-          .map_err(|err| E::custom(format_args!("invalid Decimal float `{formatted}`: {err}")))
-      }
-
-      fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-        Decimal::from_str_or_scientific(value)
-          .map(Some)
-          .map_err(|err| E::custom(format_args!("invalid Decimal string `{value}`: {err}")))
-      }
-    }
-
-    deserializer.deserialize_option(OptDecimalVisitor)
+    Option::<WireDecimal>::deserialize(deserializer).map(|value| value.map(|value| value.0))
   }
 }
 
 /// Serializes `ThinVec<[Decimal; 2]>` as `[string, string]` pairs and deserializes pairs whose
-/// elements are either JSON strings or finite JSON numbers (used by `V2OrderBook`).
+/// elements are either JSON strings or exact JSON numbers (used by `V2OrderBook`).
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) mod decimal_pair_vec {
   use packvec::ThinVec;

@@ -471,7 +471,9 @@ mod alloc_tests {
     assert!(TxType::from("add_order_signer").is_add_order_signer());
     assert!(OrderUpdateReason::from("filled").is_filled());
     assert!(TriggerOrderStatus::from("waiting_price").is_waiting_price());
-    assert!(WsStreamType::Fill.requires_auth());
+    assert!(!WsStreamType::Fill.requires_auth());
+    assert!(!WsStreamType::PositionChange.requires_auth());
+    assert!(WsStreamType::OrderUpdate.requires_auth());
     assert!(!WsStreamType::BestBidOffer.requires_auth());
 
     #[cfg(target_has_atomic = "ptr")]
@@ -864,7 +866,7 @@ mod serde_alloc_tests {
             "appendix": "4097",
             "nonce": "1757062078359666688"
           },
-          "trigger": {"last_price_below": "45500000000000000000000"},
+          "trigger": {"price_trigger": {"price_requirement": {"last_price_below": "45500000000000000000000"}}},
           "signature": "0xabcd"
         }
       }"#,
@@ -1028,7 +1030,12 @@ mod serde_alloc_tests {
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 mod serde_utils_internal_tests {
   use core::fmt;
-  use std::{collections::BTreeMap, string::String, vec, vec::Vec};
+  use std::{
+    collections::BTreeMap,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+  };
 
   use serde::{
     Deserialize, Deserializer, Serialize,
@@ -1440,6 +1447,15 @@ mod serde_utils_internal_tests {
         BufferedValue::F64(f64::NAN)
       ))
       .is_err()
+    );
+    let loss = decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(
+      BufferedValue::F64(1.25),
+    ))
+    .unwrap_err();
+    assert!(
+      loss
+        .to_string()
+        .contains("original precision is unavailable")
     );
     assert!(
       decimal_str_or_num::deserialize(IntoDeserializer::<ValErr>::into_deserializer(

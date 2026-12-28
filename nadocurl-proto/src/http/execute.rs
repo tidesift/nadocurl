@@ -3,13 +3,14 @@
 use std::boxed::Box;
 
 use nadocurl_types::{
-  Empty, GatewayResponse, InvalidSignatureHexError, ThinVec, Utf8Bytes,
+  Empty, InvalidSignatureHexError, Utf8Bytes,
   gateway::execute::{
     AddOrderSignerExecute, BurnNlpExecute, CancelAndPlaceExecute, CancelOrdersExecute,
-    CancelOrdersResponse, CancelProductOrdersExecute, DeleteOrderSignerExecute, GatewayExecute,
-    LinkSignerExecute, LiquidateSubaccountExecute, MintNlpExecute, PlaceOrderExecute,
-    PlaceOrderResponse, PlaceOrdersExecute, TransferQuoteExecute, TransferQuoteV2Execute,
-    WithdrawCollateralExecute, WithdrawCollateralV2Execute,
+    CancelOrdersResponse, CancelProductOrdersExecute, Cancellation, DeleteOrderSignerExecute,
+    GatewayExecute, LinkSignerExecute, LiquidateSubaccountExecute, MintNlpExecute,
+    PlaceOrderExecute, PlaceOrderResponse, PlaceOrdersExecute, PlaceOrdersResponse,
+    TransferQuoteExecute, TransferQuoteV2Execute, WithdrawCollateralExecute,
+    WithdrawCollateralV2Execute,
   },
 };
 use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec};
@@ -56,12 +57,103 @@ fn place_order_weight(exec: &PlaceOrderExecute) -> u32 {
   }
 }
 
+fn withdrawal_weight(spot_leverage: Option<bool>) -> u32 {
+  if spot_leverage == Some(false) { 20 } else { 10 }
+}
+
+fn validate_cancellation(
+  tx: &Cancellation,
+  required_unfilled: Option<nadocurl_types::I128X18>,
+) -> Result<(), EncodeError> {
+  if tx.digests().is_empty() || tx.product_ids().len() != tx.digests().len() {
+    return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "cancellation requires matching non-empty product_ids and digests",
+    )));
+  }
+  if required_unfilled.is_some() && tx.digests().len() != 1 {
+    return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "required_unfilled_amount requires exactly one digest",
+    )));
+  }
+  Ok(())
+}
+
+/// Validates a Gateway execute before HTTP encoding or WebSocket enqueue.
+pub(crate) fn validate_gateway_execute(execute: &GatewayExecute) -> Result<(), EncodeError> {
+  match execute {
+    GatewayExecute::PlaceOrder(order) => validate_place_order_execute(order),
+    GatewayExecute::PlaceOrders(batch) => {
+      let orders = batch.orders();
+      if orders.is_empty() || orders.len() > 50 {
+        return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+          "place_orders must contain between 1 and 50 orders",
+        )));
+      }
+      let sender = orders[0].order().sender();
+      for order in orders {
+        validate_place_order_execute(order)?;
+        if order.order().sender() != sender {
+          return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+            "place_orders orders must have the same sender",
+          )));
+        }
+      }
+      Ok(())
+    }
+    GatewayExecute::CancelOrders(cancel) => {
+      validate_cancellation(cancel.tx(), cancel.required_unfilled_amount())?;
+      validate_signature(cancel.signature())
+    }
+    GatewayExecute::CancelProductOrders(cancel) => validate_signature(cancel.signature()),
+    GatewayExecute::CancelAndPlace(replace) => {
+      validate_cancellation(replace.cancel_tx(), replace.required_unfilled_amount())?;
+      validate_signature(replace.cancel_signature())?;
+      validate_place_order_execute(replace.place_order())
+    }
+    GatewayExecute::WithdrawCollateral(exec) => {
+      check_withdraw(exec)?;
+      validate_signature(exec.signature())
+    }
+    GatewayExecute::WithdrawCollateralV2(exec) => {
+      check_withdraw_v2(exec)?;
+      validate_signature(exec.signature())
+    }
+    GatewayExecute::TransferQuote(exec) => {
+      check_transfer(exec)?;
+      validate_signature(exec.signature())
+    }
+    GatewayExecute::TransferQuoteV2(exec) => {
+      check_transfer_v2(exec)?;
+      validate_signature(exec.signature())
+    }
+    GatewayExecute::LiquidateSubaccount(exec) => {
+      check_liquidate(exec)?;
+      validate_signature(exec.signature())
+    }
+    GatewayExecute::MintNlp(exec) => {
+      check_mint_nlp(exec)?;
+      validate_signature(exec.signature())
+    }
+    GatewayExecute::BurnNlp(exec) => {
+      check_burn_nlp(exec)?;
+      validate_signature(exec.signature())
+    }
+    GatewayExecute::LinkSigner(exec) => validate_signature(exec.signature()),
+    GatewayExecute::AddOrderSigner(exec) => validate_signature(exec.signature()),
+    GatewayExecute::DeleteOrderSigner(exec) => validate_signature(exec.signature()),
+    _ => Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "unsupported Gateway execute",
+    ))),
+  }
+}
+
 fn encode_gateway_execute<C: JsonCodec>(
   execute: &GatewayExecute,
   weight: u32,
   idempotent: bool,
   codec: &C,
 ) -> Result<EncodedRequest, EncodeError> {
+  validate_gateway_execute(execute)?;
   let bytes = codec.encode_vec(execute)?;
   Ok(EncodedRequest::new(
     EndpointService::GatewayV1,
@@ -131,7 +223,7 @@ impl From<PlaceOrdersExecute> for PlaceOrders {
 }
 
 impl HttpOperation for PlaceOrders {
-  type Response = ThinVec<GatewayResponse<PlaceOrderResponse>>;
+  type Response = PlaceOrdersResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
     if self.execute.orders().is_empty() {
@@ -158,7 +250,9 @@ impl HttpOperation for PlaceOrders {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_gateway_response(status, body, codec)
+    let mut response: PlaceOrdersResponse = decode_gateway_response(status, body, codec)?;
+    response.reconcile(self.execute.orders().len());
+    Ok(response)
   }
 }
 
@@ -197,7 +291,7 @@ impl HttpOperation for CancelOrders {
     encode_gateway_execute(
       &GatewayExecute::CancelOrders(self.execute.clone()),
       weight,
-      true,
+      false,
       codec,
     )
   }
@@ -242,7 +336,7 @@ impl HttpOperation for CancelProductOrders {
     encode_gateway_execute(
       &GatewayExecute::CancelProductOrders(self.execute.clone()),
       weight,
-      true,
+      false,
       codec,
     )
   }
@@ -341,7 +435,7 @@ macro_rules! void_execute_op {
         validate_signature(self.execute.signature())?;
         encode_gateway_execute(
           &GatewayExecute::$variant(self.execute.clone()),
-          $weight,
+          ($weight)(&self.execute),
           false,
           codec,
         )
@@ -388,7 +482,7 @@ macro_rules! void_execute_op {
         validate_signature(self.execute.signature())?;
         encode_gateway_execute(
           &GatewayExecute::$variant(Box::new(self.execute.clone())),
-          $weight,
+          ($weight)(&self.execute),
           false,
           codec,
         )
@@ -474,19 +568,19 @@ fn check_noop<T>(_: &T) -> Result<(), EncodeError> {
 }
 
 void_execute_op!(
-  /// Withdraws collateral v1 (`withdraw_collateral`, wallet weight `10`).
+  /// Withdraws collateral v1 (`withdraw_collateral`, wallet weight `10`, or `20` without spot leverage).
   WithdrawCollateralOp(WithdrawCollateralExecute),
   variant = WithdrawCollateral,
-  weight = 10,
+  weight = |exec: &WithdrawCollateralExecute| withdrawal_weight(exec.spot_leverage()),
   boxed = false,
   check_nonzero = check_withdraw
 );
 
 void_execute_op!(
-  /// Withdraws collateral v2 with dynamic sequencer fee cap (`withdraw_collateral_v2`, wallet weight `20`).
+  /// Withdraws collateral v2 (`withdraw_collateral_v2`, wallet weight `10`, or `20` without spot leverage).
   WithdrawCollateralV2Op(WithdrawCollateralV2Execute),
   variant = WithdrawCollateralV2,
-  weight = 20,
+  weight = |exec: &WithdrawCollateralV2Execute| withdrawal_weight(exec.spot_leverage()),
   boxed = false,
   check_nonzero = check_withdraw_v2
 );
@@ -495,7 +589,7 @@ void_execute_op!(
   /// Transfers quote collateral v1 between subaccounts (`transfer_quote`, wallet weight `10`).
   TransferQuoteOp(TransferQuoteExecute),
   variant = TransferQuote,
-  weight = 10,
+  weight = |_| 10,
   boxed = false,
   check_nonzero = check_transfer
 );
@@ -504,7 +598,7 @@ void_execute_op!(
   /// Transfers quote collateral v2 between subaccounts (`transfer_quote_v2`, wallet weight `10`).
   TransferQuoteV2Op(TransferQuoteV2Execute),
   variant = TransferQuoteV2,
-  weight = 10,
+  weight = |_| 10,
   boxed = false,
   check_nonzero = check_transfer_v2
 );
@@ -513,7 +607,7 @@ void_execute_op!(
   /// Liquidates an unhealthy subaccount (`liquidate_subaccount`, wallet weight `20`).
   LiquidateSubaccountOp(LiquidateSubaccountExecute),
   variant = LiquidateSubaccount,
-  weight = 20,
+  weight = |_| 20,
   boxed = true,
   check_nonzero = check_liquidate
 );
@@ -522,7 +616,7 @@ void_execute_op!(
   /// Mints NLP liquidity provider vault shares (`mint_nlp`, wallet weight `10`).
   MintNlpOp(MintNlpExecute),
   variant = MintNlp,
-  weight = 10,
+  weight = |_| 10,
   boxed = false,
   check_nonzero = check_mint_nlp
 );
@@ -531,7 +625,7 @@ void_execute_op!(
   /// Redeems NLP liquidity provider vault shares (`burn_nlp`, wallet weight `10`).
   BurnNlpOp(BurnNlpExecute),
   variant = BurnNlp,
-  weight = 10,
+  weight = |_| 10,
   boxed = false,
   check_nonzero = check_burn_nlp
 );
@@ -540,7 +634,7 @@ void_execute_op!(
   /// Links or revokes a full-execute delegated signer (`link_signer`, wallet weight `30`).
   LinkSignerOp(LinkSignerExecute),
   variant = LinkSigner,
-  weight = 30,
+  weight = |_| 30,
   boxed = false,
   check_nonzero = check_noop
 );
@@ -549,7 +643,7 @@ void_execute_op!(
   /// Registers a trade-only delegated order signer (`add_order_signer`, wallet weight `30`).
   AddOrderSignerOp(AddOrderSignerExecute),
   variant = AddOrderSigner,
-  weight = 30,
+  weight = |_| 30,
   boxed = false,
   check_nonzero = check_noop
 );
@@ -558,7 +652,7 @@ void_execute_op!(
   /// Revokes a trade-only delegated order signer (`delete_order_signer`, wallet weight `30`).
   DeleteOrderSignerOp(DeleteOrderSignerExecute),
   variant = DeleteOrderSigner,
-  weight = 30,
+  weight = |_| 30,
   boxed = false,
   check_nonzero = check_noop
 );

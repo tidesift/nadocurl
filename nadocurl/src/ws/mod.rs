@@ -2,14 +2,18 @@
 //! (`/gateway/v1/subscribe`) and Gateway Execution (`/gateway/v1/ws`, `/gateway/ws/v2`) APIs built
 //! on [`tidecurl_transport`] and [`nadocurl_proto::ws`].
 
-use core::time::Duration;
+use core::{
+  future::{Future, poll_fn},
+  task::Poll,
+  time::Duration,
+};
 use std::time::Instant;
 
 use nadocurl_proto::{
   DecodeError, DefaultJsonCodec, EndpointConfigError, EndpointOptions, EndpointService,
   EndpointTier, Endpoints, Environment, GatewayWsVersion, JsonCodec, WsGatewayConfig,
-  WsGatewaySession, WsOutbound, WsProtocolError, WsSessionEvent, WsSubscriptionConfig,
-  WsSubscriptionSession,
+  WsGatewayReply, WsGatewaySession, WsOutbound, WsProtocolError, WsSessionEvent,
+  WsSubscriptionConfig, WsSubscriptionSession,
   network::{PERMESSAGE_DEFLATE_EXTENSION, SEC_WEBSOCKET_EXTENSIONS_HEADER},
 };
 use nadocurl_types::{
@@ -57,6 +61,10 @@ pub enum WsClientError<E> {
   /// The WebSocket stream closed cleanly or reached EOF.
   #[error("WebSocket connection closed")]
   Closed,
+
+  /// Concurrent Gateway requests require inspecting the matched raw reply first.
+  #[error("multiple Gateway requests are outstanding; use next_raw_response")]
+  RawResponseRequired,
 }
 
 /// Configuration bundle shared by Nado Subscriptions and Gateway Execution WebSocket clients.
@@ -249,13 +257,15 @@ fn text_from_bytes(bytes: Vec<u8>) -> Result<String, WsProtocolError> {
   })
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Clone)]
 struct HeartbeatClock {
   started_at: Instant,
   last_activity_ms: u64,
   awaiting_pong_since_ms: Option<u64>,
   ping_interval_ms: u64,
   pong_timeout_ms: u64,
+  #[cfg(test)]
+  test_now_ms: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl HeartbeatClock {
@@ -266,11 +276,17 @@ impl HeartbeatClock {
       awaiting_pong_since_ms: None,
       ping_interval_ms,
       pong_timeout_ms,
+      #[cfg(test)]
+      test_now_ms: None,
     }
   }
 
   #[inline]
   fn now_ms(&self) -> u64 {
+    #[cfg(test)]
+    if let Some(now) = &self.test_now_ms {
+      return now.load(std::sync::atomic::Ordering::SeqCst);
+    }
     u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
   }
 
@@ -300,6 +316,166 @@ impl HeartbeatClock {
     Some(Duration::from_millis(
       deadline_ms.saturating_sub(self.now_ms()),
     ))
+  }
+}
+
+trait DisconnectSession {
+  fn disconnect(&mut self);
+}
+
+impl DisconnectSession for WsSubscriptionSession {
+  fn disconnect(&mut self) {
+    self.on_disconnected();
+  }
+}
+
+impl DisconnectSession for WsGatewaySession {
+  fn disconnect(&mut self) {
+    self.on_disconnected();
+  }
+}
+
+struct WriteGuard<'a, S: DisconnectSession> {
+  session: &'a mut S,
+  armed: bool,
+}
+
+impl<S: DisconnectSession> WriteGuard<'_, S> {
+  fn complete(mut self) {
+    self.armed = false;
+  }
+}
+
+impl<S: DisconnectSession> Drop for WriteGuard<'_, S> {
+  fn drop(&mut self) {
+    if self.armed {
+      self.session.disconnect();
+    }
+  }
+}
+
+fn send_sync<S: DisconnectSession, T: SyncWsTransport>(
+  session: &mut S,
+  transport: &mut T,
+  frame: WsFrame,
+) -> Result<(), WsClientError<T::Error>> {
+  transport.send_frame(frame).map_err(|error| {
+    session.disconnect();
+    WsClientError::Transport(error)
+  })
+}
+
+async fn send_async<S: DisconnectSession, T: AsyncWsTransport>(
+  session: &mut S,
+  transport: &mut T,
+  frame: WsFrame,
+) -> Result<(), WsClientError<T::Error>> {
+  let guard = WriteGuard {
+    session,
+    armed: true,
+  };
+  match transport.send_frame(frame).await {
+    Ok(()) => {
+      guard.complete();
+      Ok(())
+    }
+    Err(error) => Err(WsClientError::Transport(error)),
+  }
+}
+
+enum DeadlineResult<T> {
+  Ready(T),
+  Elapsed,
+}
+
+async fn before_deadline<F: Future>(
+  future: F,
+  timeout: Duration,
+  clock: &HeartbeatClock,
+) -> DeadlineResult<F::Output> {
+  let mut future = Box::pin(future);
+  let delay_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+  let deadline = clock.now_ms().saturating_add(delay_ms);
+  #[cfg(test)]
+  if let Some(now) = &clock.test_now_ms {
+    return poll_fn(|cx| {
+      if let Poll::Ready(value) = future.as_mut().poll(cx) {
+        return Poll::Ready(DeadlineResult::Ready(value));
+      }
+      if now.load(std::sync::atomic::Ordering::SeqCst) >= deadline {
+        Poll::Ready(DeadlineResult::Elapsed)
+      } else {
+        Poll::Pending
+      }
+    })
+    .await;
+  }
+  loop {
+    let remaining = deadline.saturating_sub(clock.now_ms());
+    // Bound each timer so constructing it cannot overflow Instant.
+    let mut timer = Box::pin(futures_timer::Delay::new(Duration::from_millis(
+      remaining.min(86_400_000),
+    )));
+    let result = poll_fn(|cx| {
+      if let Poll::Ready(value) = future.as_mut().poll(cx) {
+        return Poll::Ready(Some(value));
+      }
+      if timer.as_mut().poll(cx).is_ready() {
+        Poll::Ready(None)
+      } else {
+        Poll::Pending
+      }
+    })
+    .await;
+    if let Some(value) = result {
+      return DeadlineResult::Ready(value);
+    }
+    if clock.now_ms() >= deadline {
+      return DeadlineResult::Elapsed;
+    }
+  }
+}
+
+async fn send_async_control<S: DisconnectSession, T: AsyncWsTransport>(
+  session: &mut S,
+  transport: &mut T,
+  frame: WsFrame,
+  clock: &HeartbeatClock,
+) -> Result<(), WsClientError<T::Error>> {
+  let limit = Duration::from_millis(clock.pong_timeout_ms);
+  let timeout = clock
+    .next_timeout_delay(true)
+    .map_or(limit, |remaining| remaining.min(limit));
+  let guard = WriteGuard {
+    session,
+    armed: true,
+  };
+  match before_deadline(transport.send_frame(frame), timeout, clock).await {
+    DeadlineResult::Ready(Ok(())) => {
+      guard.complete();
+      Ok(())
+    }
+    DeadlineResult::Ready(Err(error)) => Err(WsClientError::Transport(error)),
+    DeadlineResult::Elapsed => Err(WsClientError::HeartbeatTimeout),
+  }
+}
+
+enum TimedRead<E> {
+  Frame(Result<Option<WsFrame>, E>),
+  Elapsed,
+}
+
+async fn read_before_deadline<T: AsyncWsTransport>(
+  transport: &mut T,
+  timeout: Option<Duration>,
+  clock: &HeartbeatClock,
+) -> TimedRead<T::Error> {
+  match timeout {
+    Some(timeout) => match before_deadline(transport.read_frame(), timeout, clock).await {
+      DeadlineResult::Ready(frame) => TimedRead::Frame(frame),
+      DeadlineResult::Elapsed => TimedRead::Elapsed,
+    },
+    None => TimedRead::Frame(transport.read_frame().await),
   }
 }
 
@@ -424,25 +600,28 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
     while let Some(action) = self.session.poll_outbound() {
       match action {
         WsOutbound::SendText(text) => {
-          self
-            .transport
-            .send_frame(WsFrame::Text(text.as_str().to_owned()))
-            .map_err(WsClientError::Transport)?;
+          send_sync(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Text(text.as_str().to_owned()),
+          )?;
           sent += 1;
         }
         WsOutbound::SendPing => {
           self.clock.on_ping_sent(self.clock.now_ms());
-          self
-            .transport
-            .send_frame(WsFrame::Ping(Vec::new()))
-            .map_err(WsClientError::Transport)?;
+          send_sync(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Ping(Vec::new()),
+          )?;
           sent += 1;
         }
         WsOutbound::SendPong(payload) => {
-          self
-            .transport
-            .send_frame(WsFrame::Pong(payload))
-            .map_err(WsClientError::Transport)?;
+          send_sync(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Pong(payload),
+          )?;
           sent += 1;
         }
         WsOutbound::Reconnect => {
@@ -548,9 +727,21 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
     read_timeout: Option<Duration>,
     codec: &C,
   ) -> Result<Option<WsSessionEvent>, WsClientError<T::Error>> {
+    let deadline = read_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     loop {
+      if !self.session.is_connected() {
+        self.flush_outbound()?;
+        return self
+          .session
+          .poll_event()
+          .map(Some)
+          .ok_or(WsClientError::Closed);
+      }
       if let Some(ev) = self.session.poll_event() {
         return Ok(Some(ev));
+      }
+      if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Ok(None);
       }
       self.session.on_tick(self.clock.now_ms());
       self.flush_outbound()?;
@@ -558,12 +749,24 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
         return Ok(Some(ev));
       }
 
-      let effective_timeout = combine_timeout(read_timeout, self.next_timeout_delay());
+      let remaining = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+      let heartbeat_timeout = self.next_timeout_delay();
+      if remaining.is_some_and(|duration| duration.is_zero()) {
+        return Ok(None);
+      }
+      if heartbeat_timeout.is_some_and(|duration| duration.is_zero()) {
+        continue;
+      }
+      let effective_timeout = combine_timeout(remaining, heartbeat_timeout);
+      let started = Instant::now();
+      let started_ms = self.clock.now_ms();
       match self
         .transport
         .read_frame(effective_timeout)
-        .map_err(WsClientError::Transport)?
-      {
+        .map_err(|error| {
+          self.session.on_disconnected();
+          WsClientError::Transport(error)
+        })? {
         Some(WsFrame::Text(text)) => {
           let now = self.clock.now_ms();
           self.clock.on_activity(now);
@@ -595,7 +798,18 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
         None => {
           self.session.on_tick(self.clock.now_ms());
           self.flush_outbound()?;
-          return Ok(self.session.poll_event());
+          if let Some(event) = self.session.poll_event() {
+            return Ok(Some(event));
+          }
+          if deadline.is_some_and(|at| Instant::now() >= at)
+            || heartbeat_timeout.is_none()
+            || (effective_timeout.is_some_and(|timeout| started.elapsed() < timeout)
+              && !heartbeat_timeout.is_some_and(|timeout| {
+                u128::from(self.clock.now_ms().saturating_sub(started_ms)) >= timeout.as_millis()
+              }))
+          {
+            return Ok(None);
+          }
         }
       }
     }
@@ -610,6 +824,9 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
 
 /// Asynchronous Nado Subscriptions WebSocket client driving [`WsSubscriptionSession`] over any
 /// [`AsyncWsTransport`].
+///
+/// The transport's pending `read_frame` future must be cancellation-safe: heartbeat deadlines
+/// drop it before sending a ping or closing the connection.
 #[derive(Debug)]
 pub struct AsyncWsClient<T> {
   endpoints: Endpoints,
@@ -729,28 +946,33 @@ impl<T: AsyncWsTransport> AsyncWsClient<T> {
     while let Some(action) = self.session.poll_outbound() {
       match action {
         WsOutbound::SendText(text) => {
-          self
-            .transport
-            .send_frame(WsFrame::Text(text.as_str().to_owned()))
-            .await
-            .map_err(WsClientError::Transport)?;
+          send_async(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Text(text.as_str().to_owned()),
+          )
+          .await?;
           sent += 1;
         }
         WsOutbound::SendPing => {
           self.clock.on_ping_sent(self.clock.now_ms());
-          self
-            .transport
-            .send_frame(WsFrame::Ping(Vec::new()))
-            .await
-            .map_err(WsClientError::Transport)?;
+          send_async_control(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Ping(Vec::new()),
+            &self.clock,
+          )
+          .await?;
           sent += 1;
         }
         WsOutbound::SendPong(payload) => {
-          self
-            .transport
-            .send_frame(WsFrame::Pong(payload))
-            .await
-            .map_err(WsClientError::Transport)?;
+          send_async_control(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Pong(payload),
+            &self.clock,
+          )
+          .await?;
           sent += 1;
         }
         WsOutbound::Reconnect => {
@@ -874,18 +1096,26 @@ impl<T: AsyncWsTransport> AsyncWsClient<T> {
     codec: &C,
   ) -> Result<WsSessionEvent, WsClientError<T::Error>> {
     loop {
+      if !self.session.is_connected() {
+        self.flush_outbound().await?;
+        return self.session.poll_event().ok_or(WsClientError::Closed);
+      }
       if let Some(ev) = self.session.poll_event() {
         return Ok(ev);
       }
       if let Some(ev) = self.tick_timeout().await? {
         return Ok(ev);
       }
-      match self
-        .transport
-        .read_frame()
-        .await
-        .map_err(WsClientError::Transport)?
-      {
+      let timeout = self.next_timeout_delay();
+      let frame = match read_before_deadline(&mut self.transport, timeout, &self.clock).await {
+        TimedRead::Elapsed => continue,
+        TimedRead::Frame(Ok(frame)) => frame,
+        TimedRead::Frame(Err(error)) => {
+          self.session.on_disconnected();
+          return Err(WsClientError::Transport(error));
+        }
+      };
+      match frame {
         Some(WsFrame::Text(text)) => {
           let now = self.clock.now_ms();
           self.clock.on_activity(now);
@@ -972,10 +1202,21 @@ impl<T> SyncGatewayWsClient<T> {
     &mut self.transport
   }
 
-  /// Consumes this client and returns the backing WebSocket transport.
-  #[inline]
-  pub fn into_transport(self) -> T {
-    self.transport
+  /// Returns the transport only when no request or undrained outcome would be lost.
+  ///
+  /// On refusal, the original client is returned. Use [`Self::into_parts`] to retain the session.
+  pub fn into_transport(self) -> Result<T, Box<Self>> {
+    if self.session.in_flight_count() != 0 || self.session.has_outcomes() {
+      Err(Box::new(self))
+    } else {
+      Ok(self.transport)
+    }
+  }
+
+  /// Consumes the client, settling pending requests and retaining the session and transport.
+  pub fn into_parts(mut self) -> (WsGatewaySession, T) {
+    self.session.on_disconnected();
+    (self.session, self.transport)
   }
 
   /// Returns the duration until the next heartbeat ping or pong-timeout deadline, if any.
@@ -1019,25 +1260,28 @@ impl<T: SyncWsTransport> SyncGatewayWsClient<T> {
     while let Some(action) = self.session.poll_outbound() {
       match action {
         WsOutbound::SendText(text) => {
-          self
-            .transport
-            .send_frame(WsFrame::Text(text.as_str().to_owned()))
-            .map_err(WsClientError::Transport)?;
+          send_sync(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Text(text.as_str().to_owned()),
+          )?;
           sent += 1;
         }
         WsOutbound::SendPing => {
           self.clock.on_ping_sent(self.clock.now_ms());
-          self
-            .transport
-            .send_frame(WsFrame::Ping(Vec::new()))
-            .map_err(WsClientError::Transport)?;
+          send_sync(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Ping(Vec::new()),
+          )?;
           sent += 1;
         }
         WsOutbound::SendPong(payload) => {
-          self
-            .transport
-            .send_frame(WsFrame::Pong(payload))
-            .map_err(WsClientError::Transport)?;
+          send_sync(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Pong(payload),
+          )?;
           sent += 1;
         }
         WsOutbound::Reconnect => {
@@ -1090,8 +1334,10 @@ impl<T: SyncWsTransport> SyncGatewayWsClient<T> {
     Ok(id)
   }
 
-  /// Advances heartbeat timers, flushes outbound frames, and waits up to `read_timeout` for the
-  /// next typed [`GatewayResponse`] using the default JSON codec.
+  /// Advances heartbeat timers and reads the next typed Gateway response.
+  ///
+  /// A failed projection retains the raw frame and matched request in the protocol error.
+  /// For concurrent requests, use [`Self::next_raw_response`] to select the correct type first.
   pub fn next_response<R: DeserializeOwned>(
     &mut self,
     read_timeout: Option<Duration>,
@@ -1099,33 +1345,81 @@ impl<T: SyncWsTransport> SyncGatewayWsClient<T> {
     self.next_response_with_codec(read_timeout, &DefaultJsonCodec::default())
   }
 
-  /// Advances heartbeat timers, flushes outbound frames, and waits up to `read_timeout` for the
-  /// next typed [`GatewayResponse`] using a custom [`JsonCodec`].
+  /// Reads and projects the next Gateway response with a custom codec.
   pub fn next_response_with_codec<R: DeserializeOwned, C: JsonCodec>(
     &mut self,
     read_timeout: Option<Duration>,
     codec: &C,
   ) -> Result<Option<GatewayResponse<R>>, WsClientError<T::Error>> {
+    if self.session.in_flight_count() > 1 {
+      return Err(WsClientError::RawResponseRequired);
+    }
+    let Some(reply) = self.next_raw_response_with_codec(read_timeout, codec)? else {
+      return Ok(None);
+    };
+    reply
+      .into_response(codec)
+      .map(Some)
+      .map_err(|failure| WsClientError::Protocol(WsProtocolError::GatewayResponse(failure)))
+  }
+
+  /// Reads the next raw Gateway frame and its matching request, if any.
+  pub fn next_raw_response(
+    &mut self,
+    read_timeout: Option<Duration>,
+  ) -> Result<Option<WsGatewayReply>, WsClientError<T::Error>> {
+    self.next_raw_response_with_codec(read_timeout, &DefaultJsonCodec::default())
+  }
+
+  /// Reads the next raw Gateway frame, using `codec` to match its envelope.
+  pub fn next_raw_response_with_codec<C: JsonCodec>(
+    &mut self,
+    read_timeout: Option<Duration>,
+    codec: &C,
+  ) -> Result<Option<WsGatewayReply>, WsClientError<T::Error>> {
+    let deadline = read_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     loop {
+      if !self.session.is_connected() {
+        self.flush_outbound()?;
+        return Err(WsClientError::Closed);
+      }
+      if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Ok(None);
+      }
       self.session.on_tick(self.clock.now_ms());
       self.flush_outbound()?;
 
-      let effective_timeout = combine_timeout(read_timeout, self.next_timeout_delay());
+      let remaining = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+      let heartbeat_timeout = self.next_timeout_delay();
+      if remaining.is_some_and(|duration| duration.is_zero()) {
+        return Ok(None);
+      }
+      if heartbeat_timeout.is_some_and(|duration| duration.is_zero()) {
+        continue;
+      }
+      let effective_timeout = combine_timeout(remaining, heartbeat_timeout);
+      let started = Instant::now();
+      let started_ms = self.clock.now_ms();
       match self
         .transport
         .read_frame(effective_timeout)
-        .map_err(WsClientError::Transport)?
-      {
+        .map_err(|error| {
+          self.session.on_disconnected();
+          WsClientError::Transport(error)
+        })? {
         Some(WsFrame::Text(text)) => {
           let now = self.clock.now_ms();
           self.clock.on_activity(now);
-          return Ok(Some(self.session.decode_response(now, &text, codec)?));
+          return Ok(Some(self.session.receive_response(
+            now,
+            text.as_bytes(),
+            codec,
+          )));
         }
         Some(WsFrame::Binary(bytes)) => {
           let now = self.clock.now_ms();
           self.clock.on_activity(now);
-          let text = text_from_bytes(bytes)?;
-          return Ok(Some(self.session.decode_response(now, &text, codec)?));
+          return Ok(Some(self.session.receive_response(now, &bytes, codec)));
         }
         Some(WsFrame::Ping(payload)) => {
           let now = self.clock.now_ms();
@@ -1145,7 +1439,15 @@ impl<T: SyncWsTransport> SyncGatewayWsClient<T> {
         None => {
           self.session.on_tick(self.clock.now_ms());
           self.flush_outbound()?;
-          return Ok(None);
+          if deadline.is_some_and(|at| Instant::now() >= at)
+            || heartbeat_timeout.is_none()
+            || (effective_timeout.is_some_and(|timeout| started.elapsed() < timeout)
+              && !heartbeat_timeout.is_some_and(|timeout| {
+                u128::from(self.clock.now_ms().saturating_sub(started_ms)) >= timeout.as_millis()
+              }))
+          {
+            return Ok(None);
+          }
         }
       }
     }
@@ -1160,6 +1462,9 @@ impl<T: SyncWsTransport> SyncGatewayWsClient<T> {
 
 /// Asynchronous Nado Gateway Execution WebSocket client driving [`WsGatewaySession`] over any
 /// [`AsyncWsTransport`].
+///
+/// The transport's pending `read_frame` future must be cancellation-safe: heartbeat deadlines
+/// drop it before sending a ping or closing the connection.
 #[derive(Debug)]
 pub struct AsyncGatewayWsClient<T> {
   endpoints: Endpoints,
@@ -1199,10 +1504,21 @@ impl<T> AsyncGatewayWsClient<T> {
     &mut self.transport
   }
 
-  /// Consumes this client and returns the backing WebSocket transport.
-  #[inline]
-  pub fn into_transport(self) -> T {
-    self.transport
+  /// Returns the transport only when no request or undrained outcome would be lost.
+  ///
+  /// On refusal, the original client is returned. Use [`Self::into_parts`] to retain the session.
+  pub fn into_transport(self) -> Result<T, Box<Self>> {
+    if self.session.in_flight_count() != 0 || self.session.has_outcomes() {
+      Err(Box::new(self))
+    } else {
+      Ok(self.transport)
+    }
+  }
+
+  /// Consumes the client, settling pending requests and retaining the session and transport.
+  pub fn into_parts(mut self) -> (WsGatewaySession, T) {
+    self.session.on_disconnected();
+    (self.session, self.transport)
   }
 
   /// Returns the duration until the next heartbeat ping or pong-timeout deadline, if any.
@@ -1248,28 +1564,33 @@ impl<T: AsyncWsTransport> AsyncGatewayWsClient<T> {
     while let Some(action) = self.session.poll_outbound() {
       match action {
         WsOutbound::SendText(text) => {
-          self
-            .transport
-            .send_frame(WsFrame::Text(text.as_str().to_owned()))
-            .await
-            .map_err(WsClientError::Transport)?;
+          send_async(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Text(text.as_str().to_owned()),
+          )
+          .await?;
           sent += 1;
         }
         WsOutbound::SendPing => {
           self.clock.on_ping_sent(self.clock.now_ms());
-          self
-            .transport
-            .send_frame(WsFrame::Ping(Vec::new()))
-            .await
-            .map_err(WsClientError::Transport)?;
+          send_async_control(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Ping(Vec::new()),
+            &self.clock,
+          )
+          .await?;
           sent += 1;
         }
         WsOutbound::SendPong(payload) => {
-          self
-            .transport
-            .send_frame(WsFrame::Pong(payload))
-            .await
-            .map_err(WsClientError::Transport)?;
+          send_async_control(
+            &mut self.session,
+            &mut self.transport,
+            WsFrame::Pong(payload),
+            &self.clock,
+          )
+          .await?;
           sent += 1;
         }
         WsOutbound::Reconnect => {
@@ -1336,8 +1657,10 @@ impl<T: AsyncWsTransport> AsyncGatewayWsClient<T> {
     Ok(id)
   }
 
-  /// Awaits the next typed [`GatewayResponse`] using the default JSON codec, automatically
-  /// replying to RFC 6455 Ping frames.
+  /// Awaits the next typed Gateway response.
+  ///
+  /// A failed projection retains the raw frame and matched request in the protocol error. For
+  /// concurrent requests, use [`Self::next_raw_response`] to select the correct type first.
   pub async fn next_response<R: DeserializeOwned>(
     &mut self,
   ) -> Result<GatewayResponse<R>, WsClientError<T::Error>> {
@@ -1346,30 +1669,57 @@ impl<T: AsyncWsTransport> AsyncGatewayWsClient<T> {
       .await
   }
 
-  /// Awaits the next typed [`GatewayResponse`] using a custom [`JsonCodec`], automatically replying
-  /// to RFC 6455 Ping frames.
+  /// Reads and projects the next Gateway response with a custom codec.
   pub async fn next_response_with_codec<R: DeserializeOwned, C: JsonCodec>(
     &mut self,
     codec: &C,
   ) -> Result<GatewayResponse<R>, WsClientError<T::Error>> {
+    if self.session.in_flight_count() > 1 {
+      return Err(WsClientError::RawResponseRequired);
+    }
+    let reply = self.next_raw_response_with_codec(codec).await?;
+    reply
+      .into_response(codec)
+      .map_err(|failure| WsClientError::Protocol(WsProtocolError::GatewayResponse(failure)))
+  }
+
+  /// Awaits the next raw Gateway frame and its matching request, if any.
+  pub async fn next_raw_response(&mut self) -> Result<WsGatewayReply, WsClientError<T::Error>> {
+    self
+      .next_raw_response_with_codec(&DefaultJsonCodec::default())
+      .await
+  }
+
+  /// Awaits the next raw Gateway frame, using `codec` to match its envelope.
+  pub async fn next_raw_response_with_codec<C: JsonCodec>(
+    &mut self,
+    codec: &C,
+  ) -> Result<WsGatewayReply, WsClientError<T::Error>> {
     loop {
+      if !self.session.is_connected() {
+        self.flush_outbound().await?;
+        return Err(WsClientError::Closed);
+      }
       self.tick_timeout().await?;
-      match self
-        .transport
-        .read_frame()
-        .await
-        .map_err(WsClientError::Transport)?
-      {
+      let timeout = self.next_timeout_delay();
+      let frame = match read_before_deadline(&mut self.transport, timeout, &self.clock).await {
+        TimedRead::Elapsed => continue,
+        TimedRead::Frame(Ok(frame)) => frame,
+        TimedRead::Frame(Err(error)) => {
+          self.session.on_disconnected();
+          return Err(WsClientError::Transport(error));
+        }
+      };
+      match frame {
         Some(WsFrame::Text(text)) => {
           let now = self.clock.now_ms();
           self.clock.on_activity(now);
-          return Ok(self.session.decode_response(now, &text, codec)?);
+          return Ok(self.session.receive_response(now, text.as_bytes(), codec));
         }
         Some(WsFrame::Binary(bytes)) => {
           let now = self.clock.now_ms();
           self.clock.on_activity(now);
-          let text = text_from_bytes(bytes)?;
-          return Ok(self.session.decode_response(now, &text, codec)?);
+          return Ok(self.session.receive_response(now, &bytes, codec));
         }
         Some(WsFrame::Ping(payload)) => {
           let now = self.clock.now_ms();
@@ -1494,3 +1844,6 @@ impl TokioTungsteniteGatewayWsClient {
     Self::connect(&connector, options).await
   }
 }
+
+#[cfg(test)]
+mod tests;

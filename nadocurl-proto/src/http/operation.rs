@@ -154,6 +154,22 @@ pub fn decode_gateway_response<C: JsonCodec, T: DeserializeOwned>(
   })
 }
 
+#[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
+pub(crate) fn decode_gateway_optional_response<C: JsonCodec, T: DeserializeOwned>(
+  status: u16,
+  body: &[u8],
+  codec: &C,
+) -> Result<Option<T>, DecodeError> {
+  if !is_success_status(status) {
+    return Err(decode_nado_error(status, body, codec));
+  }
+  let envelope: GatewayResponse<T> = codec.decode_slice(body)?;
+  envelope.into_optional_data().map_err(|err| match err {
+    EnvelopeError::Api(api_err) => DecodeError::Api(ApiErrorResponse::new(status, api_err)),
+    other => DecodeError::Envelope(other),
+  })
+}
+
 /// Decodes a void Nado `GatewayResponse<Empty>` where `"data"` may be omitted, `null`, or `{}`.
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(

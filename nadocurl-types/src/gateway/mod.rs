@@ -14,8 +14,9 @@ pub use execute::{
   CancelOrdersExecute, CancelOrdersResponse, CancelProductOrdersExecute, Cancellation,
   CancellationProducts, DeleteOrderSigner, DeleteOrderSignerExecute, GatewayExecute, LinkSigner,
   LinkSignerExecute, LiquidateSubaccount, LiquidateSubaccountExecute, MintNlp, MintNlpExecute,
-  Order, OrderSignerExecute, PlaceOrderExecute, PlaceOrderResponse, PlaceOrdersExecute,
-  TransferQuote, TransferQuoteExecute, TransferQuoteV2, TransferQuoteV2Execute, WithdrawCollateral,
+  Order, OrderSignerExecute, PlaceOrderExecute, PlaceOrderOutcome, PlaceOrderResponse,
+  PlaceOrdersExecute, PlaceOrdersItemResponse, PlaceOrdersResponse, TokenAmount, TransferQuote,
+  TransferQuoteExecute, TransferQuoteV2, TransferQuoteV2Execute, WithdrawCollateral,
   WithdrawCollateralExecute, WithdrawCollateralV2, WithdrawCollateralV2Execute,
 };
 pub use query::{

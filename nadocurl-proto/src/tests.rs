@@ -113,8 +113,8 @@ mod alloc_tests {
     U128X18, Utf8Bytes,
     gateway::execute::{
       AddOrderSigner, BurnNlp, Cancellation, CancellationProducts, DeleteOrderSigner, LinkSigner,
-      LiquidateSubaccount, MintNlp, Order, TransferQuote, TransferQuoteV2, WithdrawCollateral,
-      WithdrawCollateralV2,
+      LiquidateSubaccount, MintNlp, Order, TokenAmount, TransferQuote, TransferQuoteV2,
+      WithdrawCollateral, WithdrawCollateralV2,
     },
     trigger::{DependencyUpdate, ListTriggerOrdersTx},
     ws::StreamAuthenticationTx,
@@ -328,7 +328,12 @@ mod alloc_tests {
         &signer,
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateral::new(sub, ProductId::QUOTE, U128X18::ONE, 1),
+        WithdrawCollateral::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(1_000_000_000_000_000_000),
+          1
+        ),
       )
       .is_ok()
     );
@@ -337,7 +342,13 @@ mod alloc_tests {
         &signer,
         ChainId::INK_MAINNET,
         owner,
-        WithdrawCollateralV2::new(sub, ProductId::QUOTE, U128X18::ONE, 2),
+        WithdrawCollateralV2::new(
+          sub,
+          ProductId::QUOTE,
+          TokenAmount::from_raw(1_000_000_000_000_000_000),
+          2,
+          EvmAddress::ZERO,
+        ),
       )
       .is_ok()
     );
@@ -356,6 +367,7 @@ mod alloc_tests {
         ChainId::INK_MAINNET,
         owner,
         TransferQuoteV2::new(sub, sub, U128X18::ONE, 4),
+        U128X18::ZERO,
       )
       .is_ok()
     );
@@ -427,7 +439,7 @@ mod alloc_tests {
         &signer,
         ChainId::INK_MAINNET,
         owner,
-        DependencyUpdate::new(sub, digest, nonce),
+        DependencyUpdate::new(sub, digest, OrderDigest::new([0x22; 32]), nonce),
       )
       .is_ok()
     );
@@ -447,10 +459,9 @@ mod alloc_tests {
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 mod serde_tests {
   use nadocurl_types::{
-    CandlestickGranularity, ChainId, Empty, ErrorCode, EvmAddress, I128X18, OrderAppendix,
-    OrderDigest, OrderNonce, OrderType, ProductId, ProductType, SequencerStatus, SignatureHex,
-    Subaccount, Symbol, ThinVec, TimestampMs, TimestampNs, TimestampSec, TriggerKind,
-    TwapAppendixParams,
+    CandlestickGranularity, ChainId, ErrorCode, EvmAddress, I128X18, OrderAppendix, OrderDigest,
+    OrderNonce, OrderType, ProductId, ProductType, SequencerStatus, SignatureHex, Subaccount,
+    Symbol, ThinVec, TimestampMs, TimestampNs, TimestampSec, TriggerKind, TwapAppendixParams,
     archive::{
       ArchiveProductQuery, ArchiveProductsQuery, ArchiveSnapshotsQuery, CandlesticksQuery,
       MarketSnapshotsQuery,
@@ -468,7 +479,8 @@ mod serde_tests {
     rewards::{LeaderboardRankType, LeaderboardSortOrder, PointsLeaderboardQuery},
     trigger::{
       ListTriggerOrdersQuery, ListTriggerOrdersTx, ListTwapExecutionsQuery,
-      PlaceTriggerOrderExecute, TimeTriggerCriteria, TriggerCriteria,
+      PlaceTriggerOrderExecute, PriceRequirement, PriceTriggerCriteria, TimeTriggerCriteria,
+      TriggerCriteria,
     },
     ws::{
       StreamAuthenticationTx, WsBookDepthEvent, WsProductStream, WsStreamSpec, WsSubaccountStream,
@@ -653,7 +665,7 @@ mod serde_tests {
       sig.clone(),
     ));
     assert_eq!(cancel.encode(&codec).unwrap().weight(), 1);
-    assert!(cancel.encode(&codec).unwrap().idempotent());
+    assert!(!cancel.encode(&codec).unwrap().idempotent());
 
     let cancel_all = CancelProductOrders::new(CancelProductOrdersExecute::new(
       CancellationProducts::new(sub, ThinVec::empty(), nonce),
@@ -767,7 +779,7 @@ mod serde_tests {
     let twap_order = Order::new(
       sub,
       I128X18::from_whole(46_851),
-      I128X18::ONE,
+      I128X18::from_whole(6),
       TimestampSec::new(4_294_967_295),
       nonce,
       twap_appendix,
@@ -783,16 +795,19 @@ mod serde_tests {
     assert_eq!(twap_req.path_and_query(), "/execute");
     assert_eq!(
       good_twap
-        .decode(200, br#"{"status":"success"}"#, &codec)
-        .unwrap(),
-      Empty
+        .decode(200, br#"{"status":"success","data":{"digest":"0x1111111111111111111111111111111111111111111111111111111111111111"}}"#, &codec)
+        .unwrap()
+        .digest(),
+      OrderDigest::new([0x11; 32])
     );
 
     // Mismatched non-trigger appendix rejected.
     let bad_trigger = PlaceTriggerOrder::new(PlaceTriggerOrderExecute::new(
       ProductId::new(2),
       order,
-      TriggerCriteria::PriceAbove(I128X18::from_whole(50_000)),
+      TriggerCriteria::PriceTrigger(PriceTriggerCriteria::new(
+        PriceRequirement::OraclePriceAbove(I128X18::from_whole(50_000)),
+      )),
       sig.clone(),
     ));
     assert!(bad_trigger.encode(&codec).is_err());
@@ -973,9 +988,9 @@ mod serde_tests {
 
     let sub_addr = Subaccount::default_for(EvmAddress::MAINNET_ENDPOINT);
     let bbo = WsStreamSpec::BestBidOffer(WsProductStream::new(ProductId::new(2)));
-    let fill = WsStreamSpec::Fill(WsSubaccountStream::new(sub_addr));
+    let order_update = WsStreamSpec::OrderUpdate(WsSubaccountStream::new(sub_addr));
     assert_eq!(session.subscribe(bbo, &codec).unwrap(), None);
-    assert_eq!(session.subscribe(fill, &codec).unwrap(), None);
+    assert_eq!(session.subscribe(order_update, &codec).unwrap(), None);
 
     // Connect with deflate negotiated -> public stream replayed, ReauthenticationRequired emitted.
     session.on_connected(1_000, true, &codec).unwrap();
@@ -1001,7 +1016,7 @@ mod serde_tests {
       core::slice::from_ref(&bbo)
     );
 
-    // Authenticate (id = 2) -> on ACK, desired private `fill` stream auto-replays!
+    // Authenticate (id = 2) -> on ACK, desired private order update stream replays.
     let auth_id = session
       .authenticate(
         StreamAuthenticationTx::new(sub_addr, TimestampMs::new(1_797_009_500_000)),
@@ -1020,10 +1035,10 @@ mod serde_tests {
       Some(WsSessionEvent::Authenticated { .. })
     ));
     assert!(matches!(session.poll_event(), Some(WsSessionEvent::Ack(_))));
-    let WsOutbound::SendText(fill_frame) = session.poll_outbound().unwrap() else {
+    let WsOutbound::SendText(update_frame) = session.poll_outbound().unwrap() else {
       panic!("expected replayed private subscribe frame");
     };
-    assert!(fill_frame.as_str().contains(r#""type":"fill""#));
+    assert!(update_frame.as_str().contains(r#""type":"order_update""#));
 
     // Gateway Execution WS v1 sequential vs v2 concurrent dispatch.
     let mut gw_v1 =
@@ -1037,8 +1052,22 @@ mod serde_tests {
       gw_v1.send_query(GatewayQuery::Contracts, &codec),
       Err(WsProtocolError::SequentialRequestInFlight)
     ));
-    let resp_v1 = gw_v1
+    let early_v1 = gw_v1
       .decode_response::<SequencerStatus, _>(50, r#"{"status":"success","data":"active"}"#, &codec)
+      .unwrap_err();
+    let WsProtocolError::GatewayResponse(failure) = early_v1 else {
+      panic!("expected an unmatched gateway response");
+    };
+    assert!(failure.error().is_unmatched());
+    assert_eq!(
+      failure.reply().raw(),
+      br#"{"status":"success","data":"active"}"#
+    );
+    assert!(failure.reply().request().is_none());
+    assert_eq!(gw_v1.in_flight_count(), 1);
+    assert!(gw_v1.poll_outbound().unwrap().is_send_text());
+    let resp_v1 = gw_v1
+      .decode_response::<SequencerStatus, _>(51, r#"{"status":"success","data":"active"}"#, &codec)
       .unwrap();
     assert_eq!(resp_v1.into_data().unwrap(), SequencerStatus::Active);
     assert_eq!(gw_v1.in_flight_count(), 0);
@@ -1054,11 +1083,34 @@ mod serde_tests {
       None
     );
     assert_eq!(gw_v2.in_flight_count(), 2);
+    let early = gw_v2.receive_response(
+      90,
+      br#"{"status":"success","request_type":"query_status","data":"active"}"#,
+      &codec,
+    );
+    assert!(early.request().is_none());
+    assert_eq!(gw_v2.in_flight_count(), 2);
+    assert!(gw_v2.poll_outbound().unwrap().is_send_text());
+    assert!(gw_v2.poll_outbound().unwrap().is_send_text());
+    let ambiguous = gw_v2.receive_response(95, br#"{"status":"success","data":"active"}"#, &codec);
+    assert!(ambiguous.request().is_none());
+    assert_eq!(gw_v2.in_flight_count(), 2);
     let resp_v2 = gw_v2
-      .decode_response::<SequencerStatus, _>(100, r#"{"status":"success","data":"active"}"#, &codec)
+      .decode_response::<SequencerStatus, _>(
+        100,
+        r#"{"status":"success","request_type":"query_status","data":"active"}"#,
+        &codec,
+      )
       .unwrap();
     assert_eq!(resp_v2.into_data().unwrap(), SequencerStatus::Active);
     assert_eq!(gw_v2.in_flight_count(), 1);
+    let contracts = gw_v2.receive_response(
+      101,
+      br#"{"status":"success","request_type":"query_contracts"}"#,
+      &codec,
+    );
+    assert!(contracts.request().is_some());
+    assert_eq!(gw_v2.in_flight_count(), 0);
 
     // Ensure GatewayExecute variant compiles in send_execute signature.
     let _exec_check: fn(
