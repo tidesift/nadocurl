@@ -19,8 +19,8 @@ tidecurl-utils = { version = "0.0.2", default-features = false }
 tokio = { version = "1", default-features = false }
 vitrina = { version = "0.1", default-features = false, features = ["derive"] }
 
-nadocurl-types = { version = "0.0.1", path = "nadocurl-types", default-features = false }
-nadocurl-proto = { version = "0.0.1", path = "nadocurl-proto", default-features = false }
+nadocurl-types = { version = "0.0.2", path = "nadocurl-types", default-features = false }
+nadocurl-proto = { version = "0.0.2", path = "nadocurl-proto", default-features = false }
 
 [workspace.lints.rust]
 rust_2018_idioms = "warn"

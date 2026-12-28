@@ -9,6 +9,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+## 0.0.2 (2026-12-28)
+
 ### Fixed
 
 - Align `nadocurl-types`, `nadocurl-proto`, and `nadocurl` wire models, routes, and transport defaults with live Nado Ink Mainnet and Ink Sepolia Testnet endpoints under `strict-serde`:
